@@ -1,0 +1,14 @@
+# screenrc for the `lcd` session on pibox (installed at /etc/pibox-screen/screenrc).
+# Window 0 is the status display, window 1 a plain shell. Switch with C-a 0 / C-a 1.
+startup_message off
+vbell off
+autodetach on
+altscreen on
+defscrollback 200
+hardstatus off
+# A window whose command dies stays visible with a notice instead of vanishing:
+# press k to close it or r to respawn the command.
+zombie kr
+screen -t status 0 /usr/local/bin/pibox-screen-run
+screen -t shell 1
+select 0

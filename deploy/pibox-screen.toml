@@ -1,0 +1,23 @@
+# ~/.pibox-screen.toml -- optional. Every value below is the built-in default.
+# Only a flat subset of TOML is understood: [sections], numbers, "strings" and
+# ["lists", "of", "strings"].
+
+[refresh]
+usage = 1          # seconds, Usage screen
+other = 5          # seconds, Info and Network screens
+sleep_poll = 10    # seconds between backlight checks while the panel is blanked
+
+[paths]
+bl_power = "/sys/class/backlight/backlight_gpio/bl_power"
+
+# Key names: F1..F20, Up, Down, Left, Right, Enter, Esc, Tab, Space, Backspace,
+# Home, End, PageUp, PageDown, a single character, or Ctrl-<char>.
+# Setting any key here replaces the whole default map, so list all actions.
+[keys]
+prev    = ["F1", "F13", "Left", "h"]            # KEY1, joystick left
+next    = ["F2", "F14", "Right", "l", "Tab"]    # KEY2, joystick right
+action  = ["F3", "F15", "t"]                    # KEY3: screen-specific toggle
+refresh = ["Enter", "r"]                        # joystick press
+up      = ["Up", "k"]
+down    = ["Down", "j"]
+quit    = ["q", "Ctrl-c"]
