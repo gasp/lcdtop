@@ -98,6 +98,20 @@ pub fn page_size() -> u64 {
     if v > 0 { v as u64 } else { 4096 }
 }
 
+/// Unblank the Linux console at `path` (the `setterm --blank poke` sequence).
+/// Keys that come through `screen` from ssh never reach the console keyboard,
+/// so this gives them the same wake effect as the hat buttons. Errors are
+/// ignored: on another host or without permission it simply does nothing.
+pub fn poke_console(path: &str) {
+    if path.is_empty() {
+        return;
+    }
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(path) {
+        let _ = f.write_all(b"\x1b[13]");
+    }
+}
+
 /// Backlight power state from sysfs: `0` = on, `4` = powered down (blanked).
 /// `None` when the file is missing or unreadable, which callers treat as awake.
 pub fn backlight_power(path: &str) -> Option<u8> {

@@ -9,13 +9,14 @@ sleep_poll = 10    # seconds between backlight checks while the panel is blanked
 
 [paths]
 bl_power = "/sys/class/backlight/backlight_gpio/bl_power"
+console = "/dev/tty1"     # poked (ESC [ 13 ]) when a key arrives while blanked; "" = off
 
 # Key names: F1..F20, Up, Down, Left, Right, Enter, Esc, Tab, Space, Backspace,
 # Home, End, PageUp, PageDown, a single character, or Ctrl-<char>.
 # Setting any key here replaces the whole default map, so list all actions.
 [keys]
-prev    = ["F1", "F13", "Left", "h"]            # KEY1, joystick left
-next    = ["F2", "F14", "Right", "l", "Tab"]    # KEY2, joystick right
+next    = ["F1", "F13", "Right", "l", "Tab"]    # KEY1, joystick right (KEY2 is broken: unused)
+prev    = ["Left", "h"]                         # joystick left
 action  = ["F3", "F15", "t"]                    # KEY3: screen-specific toggle
 refresh = ["Enter", "r"]                        # joystick press
 up      = ["Up", "k"]

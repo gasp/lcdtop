@@ -89,6 +89,9 @@ pub struct Config {
     pub refresh_other: Duration,
     pub sleep_poll: Duration,
     pub bl_power_path: String,
+    /// Console tty to poke (`ESC [ 13 ]`) when a key arrives while blanked, so
+    /// keys typed over ssh wake the panel like the hat buttons do. Empty = off.
+    pub console_path: String,
     pub keys: Vec<(Key, Action)>,
 }
 
@@ -100,15 +103,14 @@ impl Default for Config {
             refresh_other: Duration::from_secs(5),
             sleep_poll: Duration::from_secs(10),
             bl_power_path: crate::sys::BL_POWER_PATH.to_string(),
+            console_path: crate::sys::CONSOLE_PATH.to_string(),
             keys: vec![
-                // KEY1 / joystick left
-                k("F1", Action::Prev),
-                k("F13", Action::Prev),
+                // KEY1 cycles forward (KEY2 is unused: broken on this hat)
+                k("F1", Action::Next),
+                k("F13", Action::Next),
+                // joystick left / right
                 k("Left", Action::Prev),
                 k("h", Action::Prev),
-                // KEY2 / joystick right
-                k("F2", Action::Next),
-                k("F14", Action::Next),
                 k("Right", Action::Next),
                 k("l", Action::Next),
                 k("Tab", Action::Next),
@@ -175,6 +177,10 @@ impl Config {
                 ("refresh", "sleep_poll") => set_secs(&mut cfg.sleep_poll, v, &mut warnings, n),
                 ("paths", "bl_power") => match parse_string(v) {
                     Some(s) => cfg.bl_power_path = s,
+                    None => warnings.push(format!("line {}: expected a quoted string", n + 1)),
+                },
+                ("paths", "console") => match parse_string(v) {
+                    Some(s) => cfg.console_path = s,
                     None => warnings.push(format!("line {}: expected a quoted string", n + 1)),
                 },
                 ("keys", name) => {
@@ -252,9 +258,11 @@ mod tests {
     #[test]
     fn default_bindings() {
         let c = Config::default();
-        assert_eq!(c.action_for(&ev(KeyCode::F(1), KeyModifiers::NONE)), Some(Action::Prev));
-        assert_eq!(c.action_for(&ev(KeyCode::F(13), KeyModifiers::NONE)), Some(Action::Prev));
+        assert_eq!(c.action_for(&ev(KeyCode::F(1), KeyModifiers::NONE)), Some(Action::Next));
+        assert_eq!(c.action_for(&ev(KeyCode::F(13), KeyModifiers::NONE)), Some(Action::Next));
+        assert_eq!(c.action_for(&ev(KeyCode::Left, KeyModifiers::NONE)), Some(Action::Prev));
         assert_eq!(c.action_for(&ev(KeyCode::Right, KeyModifiers::NONE)), Some(Action::Next));
+        assert_eq!(c.action_for(&ev(KeyCode::F(2), KeyModifiers::NONE)), None);
         assert_eq!(c.action_for(&ev(KeyCode::Enter, KeyModifiers::NONE)), Some(Action::Refresh));
         assert_eq!(c.action_for(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL)), Some(Action::Quit));
         assert_eq!(c.action_for(&ev(KeyCode::Char('c'), KeyModifiers::NONE)), None);
@@ -274,6 +282,7 @@ next = ["F2"]
 quit = ["Ctrl-c", "q"]
 [paths]
 bl_power = "/tmp/bl"
+console = ""
 "#;
         let (c, w) = Config::parse(text);
         assert!(w.is_empty(), "{w:?}");
@@ -281,6 +290,7 @@ bl_power = "/tmp/bl"
         assert_eq!(c.refresh_other, Duration::from_secs_f64(7.5));
         assert_eq!(c.sleep_poll, Duration::from_secs(10));
         assert_eq!(c.bl_power_path, "/tmp/bl");
+        assert_eq!(c.console_path, "");
         assert_eq!(c.keys.len(), 5);
         assert_eq!(c.action_for(&ev(KeyCode::F(13), KeyModifiers::NONE)), None);
         assert_eq!(c.action_for(&ev(KeyCode::Char('q'), KeyModifiers::NONE)), Some(Action::Quit));

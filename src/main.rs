@@ -33,6 +33,7 @@ OPTIONS:
   --screen N        Start on screen N (1=Info, 2=Network, 3=Usage)
   --config PATH     Config file (default: ~/.pibox-screen.toml)
   --bl-power PATH   Backlight power file to follow for sleep
+  --console PATH    Console tty to unblank on a key press (empty to disable)
   -h, --help        This help
   -V, --version     Version
 ";
@@ -43,10 +44,11 @@ struct Args {
     screen: usize,
     config: Option<String>,
     bl_power: Option<String>,
+    console: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut a = Args { size: None, once: false, screen: 0, config: None, bl_power: None };
+    let mut a = Args { size: None, once: false, screen: 0, config: None, bl_power: None, console: None };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
@@ -71,6 +73,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--config" => a.config = Some(value("--config")?),
             "--bl-power" => a.bl_power = Some(value("--bl-power")?),
+            "--console" => a.console = Some(value("--console")?),
             "-h" | "--help" => {
                 print!("{}", USAGE.replace("{version}", env!("CARGO_PKG_VERSION")));
                 std::process::exit(0);
@@ -102,6 +105,9 @@ fn main() -> ExitCode {
     }
     if let Some(p) = &args.bl_power {
         cfg.bl_power_path = p.clone();
+    }
+    if let Some(p) = &args.console {
+        cfg.console_path = p.clone();
     }
 
     if args.once {
@@ -185,7 +191,11 @@ fn run(args: Args, cfg: Config) -> io::Result<()> {
 
     let mut app = App::new(cfg, args.screen);
     let bl_path = app.cfg.bl_power_path.clone();
+    let console_path = app.cfg.console_path.clone();
     let blanked = || sys::backlight_power(&bl_path) == Some(BLANKED);
+    // A key while blanked only wakes the panel. Hat buttons already unblanked
+    // the console themselves; keys from ssh need the poke to do the same.
+    let wake_panel = || sys::poke_console(&console_path);
 
     let draw = |app: &mut App, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>| -> io::Result<()> {
         terminal.draw(|frame| {
@@ -240,6 +250,7 @@ fn run(args: Args, cfg: Config) -> io::Result<()> {
                             return Ok(());
                         }
                         // The wake key only wakes.
+                        wake_panel();
                         app.wake(Instant::now());
                         draw(&mut app, &mut terminal)?;
                     }
@@ -273,6 +284,7 @@ fn run(args: Args, cfg: Config) -> io::Result<()> {
                 if blanked() {
                     // The blanker fired since our last check: this key only wakes.
                     app.sleep();
+                    wake_panel();
                     app.wake(Instant::now());
                     draw(&mut app, &mut terminal)?;
                     continue;

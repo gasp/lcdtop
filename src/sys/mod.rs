@@ -37,3 +37,5 @@ pub struct Iface {
 
 /// Default sysfs path of the panel backlight power state.
 pub const BL_POWER_PATH: &str = "/sys/class/backlight/backlight_gpio/bl_power";
+/// The console the panel shows; written to with `ESC [ 13 ]` to unblank it.
+pub const CONSOLE_PATH: &str = "/dev/tty1";

@@ -1,7 +1,7 @@
 # pibox-screen: expose every button of the 1.44" LCD hat as a keyboard key.
 # KEY1 (gpio 21) is already keycode 183 = F13 above; the rest follow the same scheme.
-# Joystick: UP/DOWN/LEFT/RIGHT/ENTER, KEY2 = F14 (184), KEY3 = F15 (185).
-dtoverlay=gpio-key,gpio=20,active_low=1,gpio_pull=up,keycode=184,label=lcdkey2
+# Joystick: UP/DOWN/LEFT/RIGHT/ENTER, KEY3 = F15 (185). KEY2 (gpio 20) is left out:
+# the button is broken on this hat.
 dtoverlay=gpio-key,gpio=16,active_low=1,gpio_pull=up,keycode=185,label=lcdkey3
 dtoverlay=gpio-key,gpio=6,active_low=1,gpio_pull=up,keycode=103,label=lcdup
 dtoverlay=gpio-key,gpio=19,active_low=1,gpio_pull=up,keycode=108,label=lcddown
