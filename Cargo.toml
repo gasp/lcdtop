@@ -1,0 +1,21 @@
+[package]
+name = "pibox-screen"
+version = "0.1.0"
+edition = "2021"
+description = "System status display for the 1.44\" LCD hat on pibox, driven by the hat buttons"
+license = "MIT"
+publish = false
+
+[dependencies]
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+crossterm = { version = "0.29", default-features = false, features = ["events"] }
+libc = "0.2"
+signal-hook = { version = "0.3", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false

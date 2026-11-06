@@ -1,0 +1,5 @@
+/target/
+/hardware-specs/
+*.swp
+.DS_Store
+/dist/
