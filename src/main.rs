@@ -1,0 +1,291 @@
+//! pibox-screen: system status on the 128x128 LCD hat, inside the `lcd` screen
+//! session, driven by the hat buttons (delivered as keyboard events).
+
+mod app;
+mod config;
+mod fmt;
+mod parse;
+mod screens;
+mod sys;
+
+use app::{App, Outcome};
+use config::Config;
+use crossterm::event::{self, Event, KeyEventKind};
+use ratatui::backend::CrosstermBackend;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+use ratatui::Terminal;
+use std::io::{self, Write};
+use std::process::ExitCode;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+const BLANKED: u8 = 4;
+const USAGE: &str = "\
+pibox-screen {version}
+System status display for the 1.44\" LCD hat.
+
+USAGE: pibox-screen [OPTIONS]
+
+OPTIONS:
+  --size WxH        Fixed grid (e.g. 32x21) drawn in the terminal's top-left
+  --once            Print one frame as plain text and exit
+  --screen N        Start on screen N (1=Info, 2=Network, 3=Usage)
+  --config PATH     Config file (default: ~/.pibox-screen.toml)
+  --bl-power PATH   Backlight power file to follow for sleep
+  -h, --help        This help
+  -V, --version     Version
+";
+
+struct Args {
+    size: Option<(u16, u16)>,
+    once: bool,
+    screen: usize,
+    config: Option<String>,
+    bl_power: Option<String>,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut a = Args { size: None, once: false, screen: 0, config: None, bl_power: None };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
+        match arg.as_str() {
+            "--size" => {
+                let v = value("--size")?;
+                let (w, h) = v.split_once('x').ok_or("--size expects WxH")?;
+                let w: u16 = w.parse().map_err(|_| "bad width")?;
+                let h: u16 = h.parse().map_err(|_| "bad height")?;
+                if w == 0 || h == 0 {
+                    return Err("--size must be at least 1x1".into());
+                }
+                a.size = Some((w, h));
+            }
+            "--once" => a.once = true,
+            "--screen" => {
+                let n: usize = value("--screen")?.parse().map_err(|_| "bad screen number")?;
+                if !(1..=3).contains(&n) {
+                    return Err("--screen must be 1, 2 or 3".into());
+                }
+                a.screen = n - 1;
+            }
+            "--config" => a.config = Some(value("--config")?),
+            "--bl-power" => a.bl_power = Some(value("--bl-power")?),
+            "-h" | "--help" => {
+                print!("{}", USAGE.replace("{version}", env!("CARGO_PKG_VERSION")));
+                std::process::exit(0);
+            }
+            "-V" | "--version" => {
+                println!("pibox-screen {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            other => return Err(format!("unknown option '{other}' (try --help)")),
+        }
+    }
+    Ok(a)
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("pibox-screen: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let (mut cfg, warnings) = match args.config.clone().or_else(Config::default_path) {
+        Some(p) => Config::load(&p),
+        None => (Config::default(), Vec::new()),
+    };
+    for w in &warnings {
+        eprintln!("pibox-screen: config: {w}");
+    }
+    if let Some(p) = &args.bl_power {
+        cfg.bl_power_path = p.clone();
+    }
+
+    if args.once {
+        return once(args, cfg);
+    }
+    match run(args, cfg) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("pibox-screen: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// One frame as plain text: sample twice so rates and CPU percentages are real.
+fn once(args: Args, cfg: Config) -> ExitCode {
+    let (w, h) = args.size.unwrap_or((32, 21));
+    let mut app = App::new(cfg, args.screen);
+    app.refresh(Instant::now());
+    std::thread::sleep(Duration::from_millis(300));
+    app.refresh(Instant::now());
+    let mut out = io::stdout().lock();
+    for line in app.render(w as usize, h as usize) {
+        let _ = writeln!(out, "{line}");
+    }
+    ExitCode::SUCCESS
+}
+
+/// Terminal state saved before raw mode, restored by the signal handler.
+static ORIG_TERMIOS: OnceLock<libc::termios> = OnceLock::new();
+
+/// Restore the terminal from a signal handler: only async-signal-safe calls.
+fn restore_from_signal() {
+    // SAFETY: tcsetattr, write and _exit are async-signal-safe; the termios
+    // value was captured before raw mode was enabled.
+    unsafe {
+        if let Some(t) = ORIG_TERMIOS.get() {
+            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, t);
+        }
+        let seq = b"\x1b[0m\x1b[?25h\x1b[?1049l\r\n";
+        libc::write(libc::STDOUT_FILENO, seq.as_ptr() as *const libc::c_void, seq.len());
+        libc::_exit(0);
+    }
+}
+
+fn install_signal_handlers() {
+    // SAFETY: termios is plain data; tcgetattr fills it on success.
+    unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(libc::STDIN_FILENO, &mut t) == 0 {
+            let _ = ORIG_TERMIOS.set(t);
+        }
+    }
+    for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
+        // SAFETY: the handler only performs async-signal-safe operations.
+        let _ = unsafe { signal_hook::low_level::register(sig, restore_from_signal) };
+    }
+}
+
+struct TerminalGuard;
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = crossterm::terminal::disable_raw_mode();
+        let _ = crossterm::execute!(
+            io::stdout(),
+            crossterm::cursor::Show,
+            crossterm::terminal::LeaveAlternateScreen
+        );
+    }
+}
+
+fn run(args: Args, cfg: Config) -> io::Result<()> {
+    install_signal_handlers();
+    crossterm::terminal::enable_raw_mode()?;
+    let _guard = TerminalGuard;
+    let mut stdout = io::stdout();
+    crossterm::execute!(stdout, crossterm::terminal::EnterAlternateScreen, crossterm::cursor::Hide)?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
+    terminal.clear()?;
+
+    let mut app = App::new(cfg, args.screen);
+    let bl_path = app.cfg.bl_power_path.clone();
+    let blanked = || sys::backlight_power(&bl_path) == Some(BLANKED);
+
+    let draw = |app: &mut App, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>| -> io::Result<()> {
+        terminal.draw(|frame| {
+            let full = frame.area();
+            let area = match args.size {
+                Some((w, h)) => Rect::new(0, 0, w, h).intersection(full),
+                None => full,
+            };
+            let lines = app.render(area.width as usize, area.height as usize);
+            let buf = frame.buffer_mut();
+            for (y, line) in lines.iter().enumerate() {
+                buf.set_string(area.x, area.y + y as u16, line, Style::default());
+            }
+            if let Some((w, h)) = args.size {
+                // Mark the panel edge when previewing in a bigger terminal.
+                if w < full.width {
+                    for y in 0..h.min(full.height) {
+                        buf.set_string(w, y, "|", Style::default());
+                    }
+                }
+                if h < full.height {
+                    let edge = "-".repeat(w.min(full.width) as usize);
+                    buf.set_string(0, h, &edge, Style::default());
+                    if w < full.width {
+                        buf.set_string(w, h, "+", Style::default());
+                    }
+                }
+            }
+        })?;
+        Ok(())
+    };
+
+    let mut now = Instant::now();
+    if blanked() {
+        app.sleep();
+    } else {
+        app.refresh(now);
+        draw(&mut app, &mut terminal)?;
+    }
+
+    loop {
+        now = Instant::now();
+        if app.asleep {
+            // Panel is blanked: no timers, no sampling. Wait for a key (which
+            // also unblanks the console) or poll the backlight slowly in case
+            // something else woke it.
+            if event::poll(app.cfg.sleep_poll)? {
+                match event::read()? {
+                    Event::Key(k) if k.kind == KeyEventKind::Press => {
+                        // Ctrl-C / q still quit while asleep (useful over ssh).
+                        if app.cfg.action_for(&k) == Some(config::Action::Quit) {
+                            return Ok(());
+                        }
+                        // The wake key only wakes.
+                        app.wake(Instant::now());
+                        draw(&mut app, &mut terminal)?;
+                    }
+                    Event::Resize(_, _) => {}
+                    _ => {}
+                }
+            } else if !blanked() {
+                app.wake(Instant::now());
+                draw(&mut app, &mut terminal)?;
+            }
+            continue;
+        }
+
+        if blanked() {
+            app.sleep();
+            continue;
+        }
+
+        if app.until_due(now).is_zero() {
+            app.refresh(now);
+            draw(&mut app, &mut terminal)?;
+            now = Instant::now();
+        }
+        // Wake at least once a second to notice the blanker promptly.
+        let timeout = app.until_due(now).min(Duration::from_secs(1));
+        if !event::poll(timeout)? {
+            continue;
+        }
+        match event::read()? {
+            Event::Key(k) if k.kind == KeyEventKind::Press => {
+                if blanked() {
+                    // The blanker fired since our last check: this key only wakes.
+                    app.sleep();
+                    app.wake(Instant::now());
+                    draw(&mut app, &mut terminal)?;
+                    continue;
+                }
+                if let Some(action) = app.cfg.action_for(&k) {
+                    match app.handle(action, Instant::now()) {
+                        Outcome::Quit => return Ok(()),
+                        Outcome::Redraw => draw(&mut app, &mut terminal)?,
+                    }
+                }
+            }
+            Event::Resize(_, _) => draw(&mut app, &mut terminal)?,
+            _ => {}
+        }
+    }
+}
