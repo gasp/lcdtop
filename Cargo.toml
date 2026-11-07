@@ -1,6 +1,6 @@
 [package]
 name = "lcdtop"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "System status display for the 1.44\" LCD hat on pibox, driven by the hat buttons"
 license = "MIT"
