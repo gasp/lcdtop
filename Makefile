@@ -19,6 +19,8 @@ IMAGE   ?= lcdtop-cross
 BIN      = target/cross/$(TARGET)/release/lcdtop
 SSH      = ssh $(SSHUSER)@$(HOST)
 DEPLOY   = /tmp/lcdtop-deploy
+# tar pipe rather than scp -r: scp nests into an existing directory
+COPY_DEPLOY = COPYFILE_DISABLE=1 tar -C deploy --no-xattrs -cf - . | $(SSH) 'mkdir -p $(DEPLOY) && tar xf - -C $(DEPLOY)'
 
 .PHONY: build image deploy panel stats test run once install install-dry-run install-system install-system-dry-run release update clean
 
@@ -53,19 +55,19 @@ once:
 	cargo run -q -- --once
 
 install:
-	scp -q -r deploy $(SSHUSER)@$(HOST):$(DEPLOY)
+	$(COPY_DEPLOY)
 	$(SSH) '$(DEPLOY)/install.sh'
 
 install-dry-run:
-	scp -q -r deploy $(SSHUSER)@$(HOST):$(DEPLOY)
+	$(COPY_DEPLOY)
 	$(SSH) '$(DEPLOY)/install.sh --dry-run'
 
 install-system:
-	scp -q -r deploy $(SSHUSER)@$(HOST):$(DEPLOY)
+	$(COPY_DEPLOY)
 	$(SSH) 'sudo $(DEPLOY)/install.sh --system'
 
 install-system-dry-run:
-	scp -q -r deploy $(SSHUSER)@$(HOST):$(DEPLOY)
+	$(COPY_DEPLOY)
 	$(SSH) 'sudo $(DEPLOY)/install.sh --system --dry-run'
 
 clean:
