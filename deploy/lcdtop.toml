@@ -1,4 +1,4 @@
-# ~/.pibox-screen.toml -- optional. Every value below is the built-in default.
+# ~/.lcdtop.toml -- optional. Every value below is the built-in default.
 # Only a flat subset of TOML is understood: [sections], numbers, "strings" and
 # ["lists", "of", "strings"].
 

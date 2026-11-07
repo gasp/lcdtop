@@ -64,7 +64,7 @@ pub fn meminfo() -> Option<MemInfo> {
 
 pub fn processes() -> Vec<ProcStat> {
     let t = ticks();
-    let names = ["systemd", "screen", "bash", "pibox-screen", "sshd-session", "dbus-daemon", "NetworkManager", "avahi-daemon", "cron", "rsyslogd", "systemd-journal", "polkitd", "wpa_supplicant", "kworker/u8:1"];
+    let names = ["systemd", "screen", "bash", "lcdtop", "sshd-session", "dbus-daemon", "NetworkManager", "avahi-daemon", "cron", "rsyslogd", "systemd-journal", "polkitd", "wpa_supplicant", "kworker/u8:1"];
     names
         .iter()
         .enumerate()

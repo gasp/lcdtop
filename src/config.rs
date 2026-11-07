@@ -1,4 +1,4 @@
-//! Optional `~/.pibox-screen.toml`: refresh intervals, key bindings and paths.
+//! Optional `~/.lcdtop.toml`: refresh intervals, key bindings and paths.
 //! A tiny hand-written parser for the flat TOML subset used here keeps the
 //! binary small (no `toml`/`serde`).
 
@@ -134,9 +134,9 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Default path: `$HOME/.pibox-screen.toml`.
+    /// Default path: `$HOME/.lcdtop.toml`.
     pub fn default_path() -> Option<String> {
-        std::env::var("HOME").ok().map(|h| format!("{h}/.pibox-screen.toml"))
+        std::env::var("HOME").ok().map(|h| format!("{h}/.lcdtop.toml"))
     }
 
     /// Load a file; missing or unreadable file gives the defaults. Returns the

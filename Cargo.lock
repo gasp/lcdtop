@@ -271,6 +271,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lcdtop"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "libc",
+ "ratatui",
+ "signal-hook",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -417,16 +427,6 @@ dependencies = [
  "redox_syscall",
  "smallvec",
  "windows-link",
-]
-
-[[package]]
-name = "pibox-screen"
-version = "0.1.0"
-dependencies = [
- "crossterm",
- "libc",
- "ratatui",
- "signal-hook",
 ]
 
 [[package]]

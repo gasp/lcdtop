@@ -52,7 +52,7 @@ impl Screen for Info {
             None => "thr n/a".into(),
         });
         l.push(String::new());
-        l.push(format!("pibox-screen v{}", env!("CARGO_PKG_VERSION")));
+        l.push(format!("{} v{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")));
         self.lines = l;
     }
 

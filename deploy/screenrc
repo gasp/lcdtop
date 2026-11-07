@@ -1,5 +1,7 @@
-# screenrc for the `lcd` session on pibox (installed at /etc/pibox-screen/screenrc).
-# Window 0 is the status display, window 1 a plain shell. Switch with C-a 0 / C-a 1.
+# ~/.screenrc for user pi on pibox. lcd-console.service runs `screen -xRR -S lcd`
+# as pi, so this is read when the `lcd` session is created: window 0 is the status
+# display, window 1 a plain shell (C-a 0 / C-a 1 to switch). Attaching with
+# `screen -x lcd` does not re-run the window commands.
 startup_message off
 vbell off
 autodetach on
@@ -9,6 +11,6 @@ hardstatus off
 # A window whose command dies stays visible with a notice instead of vanishing:
 # press k to close it or r to respawn the command.
 zombie kr
-screen -t status 0 /usr/local/bin/pibox-screen-run
+screen -t status 0 /home/pi/.local/bin/lcdtop-run
 screen -t shell 1
 select 0

@@ -1,14 +1,24 @@
 #!/bin/sh
-# Install the pibox-screen system pieces on the Pi. Run as root on pibox:
-#   sudo ./install.sh [--dry-run]
-# Every file that is changed is backed up next to itself as <file>.bak-<timestamp>.
+# Set up lcdtop for the current user (pi) on the Pi. No root needed:
+#   ./install.sh [--dry-run]
+# Everything goes into $HOME; changed files are backed up as <file>.bak-<timestamp>.
+#
+# The one system change, the gpio-key overlays for the joystick and KEY3 in
+# /boot/firmware/config.txt, is separate and needs root:
+#   sudo ./install.sh --system [--dry-run]
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 DRY=0
-[ "${1:-}" = "--dry-run" ] && DRY=1
+SYSTEM=0
+for a in "$@"; do
+    case "$a" in
+        --dry-run) DRY=1 ;;
+        --system) SYSTEM=1 ;;
+        *) echo "usage: $0 [--dry-run] [--system]" >&2; exit 2 ;;
+    esac
+done
 STAMP=$(date +%Y%m%d-%H%M%S)
-PI_HOME=/home/pi
 
 run() {
     echo "+ $*"
@@ -21,7 +31,7 @@ backup() {
     fi
 }
 
-# Install $1 to $2 (with mode $3) unless identical.
+# Install $1 to $2 (mode $3) unless identical.
 put() {
     src=$1 dst=$2 mode=$3
     if [ -e "$dst" ] && cmp -s "$src" "$dst"; then
@@ -32,40 +42,45 @@ put() {
     run install -D -m "$mode" "$src" "$dst"
 }
 
-echo "## 1. button overlays in /boot/firmware/config.txt"
-CFG=/boot/firmware/config.txt
-if grep -q 'label=lcdkey2' "$CFG"; then
-    echo "= $CFG already has the pibox-screen overlays"
-else
-    backup "$CFG"
-    echo "+ append deploy/config.txt.snippet to $CFG"
-    if [ "$DRY" -eq 1 ]; then
-        sed 's/^/    /' "$HERE/config.txt.snippet"
+if [ "$SYSTEM" -eq 1 ]; then
+    CFG=/boot/firmware/config.txt
+    echo "## gpio-key overlays in $CFG (root)"
+    if grep -q 'label=lcdkey3' "$CFG"; then
+        echo "= $CFG already has the lcdtop overlays"
     else
-        { echo; cat "$HERE/config.txt.snippet"; } >> "$CFG"
+        backup "$CFG"
+        echo "+ append config.txt.snippet to $CFG"
+        if [ "$DRY" -eq 1 ]; then
+            sed 's/^/    /' "$HERE/config.txt.snippet"
+        else
+            { echo; cat "$HERE/config.txt.snippet"; } >> "$CFG"
+        fi
+        echo "Reboot for the new buttons:  sudo systemctl reboot"
     fi
-    NEED_REBOOT=1
+    exit 0
 fi
 
-echo "## 2. screenrc for the lcd session"
-put "$HERE/screenrc" /etc/pibox-screen/screenrc 644
+echo "## 1. restart wrapper"
+put "$HERE/lcdtop-run" "$HOME/.local/bin/lcdtop-run" 755
 
-echo "## 3. restart wrapper"
-put "$HERE/pibox-screen-run" /usr/local/bin/pibox-screen-run 755
+echo "## 1b. release updater"
+put "$HERE/update.sh" "$HOME/.local/bin/lcdtop-update" 755
 
-echo "## 4. systemd drop-in for lcd-console.service"
-put "$HERE/lcd-console-override.conf" /etc/systemd/system/lcd-console.service.d/pibox-screen.conf 644
-run systemctl daemon-reload
+echo "## 2. ~/.screenrc for the lcd session"
+put "$HERE/screenrc" "$HOME/.screenrc" 644
 
-echo "## 5. user config (only if absent)"
-if [ -e "$PI_HOME/.pibox-screen.toml" ]; then
-    echo "= $PI_HOME/.pibox-screen.toml exists, left alone"
+echo "## 3. ~/.lcdtop.toml (only if absent)"
+if [ -e "$HOME/.lcdtop.toml" ]; then
+    echo "= $HOME/.lcdtop.toml exists, left alone"
 else
-    run install -m 644 -o pi -g pi "$HERE/pibox-screen.toml" "$PI_HOME/.pibox-screen.toml"
+    run install -D -m 644 "$HERE/lcdtop.toml" "$HOME/.lcdtop.toml"
 fi
 
 echo "## done"
-[ -x /usr/local/bin/pibox-screen ] || echo "NOTE: /usr/local/bin/pibox-screen is missing, run 'make deploy' first"
-echo "Restart the LCD session to pick up the screenrc:  sudo systemctl restart lcd-console"
-[ "${NEED_REBOOT:-0}" -eq 1 ] && echo "Reboot for the new gpio-key overlays:            sudo systemctl reboot"
+[ -x "$HOME/.local/bin/lcdtop" ] || echo "NOTE: ~/.local/bin/lcdtop is missing: run 'make deploy' from the Mac or ~/.local/bin/lcdtop-update here"
+cat <<MSG
+Recreate the lcd session so the new ~/.screenrc takes effect (the service
+restarts it within 2 s):   screen -S lcd -X quit
+Buttons other than KEY1 need the overlays:   sudo ./install.sh --system
+MSG
 exit 0

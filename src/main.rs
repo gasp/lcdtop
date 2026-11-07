@@ -1,4 +1,4 @@
-//! pibox-screen: system status on the 128x128 LCD hat, inside the `lcd` screen
+//! lcdtop: system status on the 128x128 LCD hat, inside the `lcd` screen
 //! session, driven by the hat buttons (delivered as keyboard events).
 
 mod app;
@@ -22,16 +22,16 @@ use std::time::{Duration, Instant};
 
 const BLANKED: u8 = 4;
 const USAGE: &str = "\
-pibox-screen {version}
+lcdtop {version}
 System status display for the 1.44\" LCD hat.
 
-USAGE: pibox-screen [OPTIONS]
+USAGE: lcdtop [OPTIONS]
 
 OPTIONS:
   --size WxH        Fixed grid (e.g. 32x21) drawn in the terminal's top-left
   --once            Print one frame as plain text and exit
   --screen N        Start on screen N (1=Info, 2=Network, 3=Usage)
-  --config PATH     Config file (default: ~/.pibox-screen.toml)
+  --config PATH     Config file (default: ~/.lcdtop.toml)
   --bl-power PATH   Backlight power file to follow for sleep
   --console PATH    Console tty to unblank on a key press (empty to disable)
   -h, --help        This help
@@ -79,7 +79,7 @@ fn parse_args() -> Result<Args, String> {
                 std::process::exit(0);
             }
             "-V" | "--version" => {
-                println!("pibox-screen {}", env!("CARGO_PKG_VERSION"));
+                println!("lcdtop {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             other => return Err(format!("unknown option '{other}' (try --help)")),
@@ -92,7 +92,7 @@ fn main() -> ExitCode {
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("pibox-screen: {e}");
+            eprintln!("lcdtop: {e}");
             return ExitCode::from(2);
         }
     };
@@ -101,7 +101,7 @@ fn main() -> ExitCode {
         None => (Config::default(), Vec::new()),
     };
     for w in &warnings {
-        eprintln!("pibox-screen: config: {w}");
+        eprintln!("lcdtop: config: {w}");
     }
     if let Some(p) = &args.bl_power {
         cfg.bl_power_path = p.clone();
@@ -116,7 +116,7 @@ fn main() -> ExitCode {
     match run(args, cfg) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("pibox-screen: {e}");
+            eprintln!("lcdtop: {e}");
             ExitCode::FAILURE
         }
     }
@@ -140,7 +140,9 @@ fn once(args: Args, cfg: Config) -> ExitCode {
 static ORIG_TERMIOS: OnceLock<libc::termios> = OnceLock::new();
 
 /// Restore the terminal from a signal handler: only async-signal-safe calls.
-fn restore_from_signal() {
+/// Exits with 128 + signal, so the restart wrapper can tell a SIGTERM (restart
+/// me, e.g. after an update) from a clean `q` (exit 0).
+fn restore_from_signal(sig: libc::c_int) {
     // SAFETY: tcsetattr, write and _exit are async-signal-safe; the termios
     // value was captured before raw mode was enabled.
     unsafe {
@@ -149,7 +151,7 @@ fn restore_from_signal() {
         }
         let seq = b"\x1b[0m\x1b[?25h\x1b[?1049l\r\n";
         libc::write(libc::STDOUT_FILENO, seq.as_ptr() as *const libc::c_void, seq.len());
-        libc::_exit(0);
+        libc::_exit(128 + sig);
     }
 }
 
@@ -163,8 +165,23 @@ fn install_signal_handlers() {
     }
     for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
         // SAFETY: the handler only performs async-signal-safe operations.
-        let _ = unsafe { signal_hook::low_level::register(sig, restore_from_signal) };
+        let _ = unsafe { signal_hook::low_level::register(sig, move || restore_from_signal(sig)) };
     }
+}
+
+/// After a wake key the kernel re-initialises the panel asynchronously and
+/// `bl_power` stays at 4 for a short while. Wait for it (bounded) so the app
+/// settles into the awake state and the next press is a real action instead
+/// of being swallowed as another wake key.
+fn wait_unblank(blanked: &dyn Fn() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    while blanked() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    true
 }
 
 struct TerminalGuard;
@@ -172,8 +189,12 @@ struct TerminalGuard;
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         let _ = crossterm::terminal::disable_raw_mode();
+        // Clear first: without `altscreen on` in screen, leaving the alternate
+        // screen is a no-op and the shell prompt would land on the last row.
         let _ = crossterm::execute!(
             io::stdout(),
+            crossterm::terminal::Clear(crossterm::terminal::ClearType::All),
+            crossterm::cursor::MoveTo(0, 0),
             crossterm::cursor::Show,
             crossterm::terminal::LeaveAlternateScreen
         );
@@ -249,10 +270,23 @@ fn run(args: Args, cfg: Config) -> io::Result<()> {
                         if app.cfg.action_for(&k) == Some(config::Action::Quit) {
                             return Ok(());
                         }
-                        // The wake key only wakes.
-                        wake_panel();
-                        app.wake(Instant::now());
-                        draw(&mut app, &mut terminal)?;
+                        if blanked() {
+                            // This is the wake key: it only wakes.
+                            wake_panel();
+                            wait_unblank(&blanked);
+                            app.wake(Instant::now());
+                            draw(&mut app, &mut terminal)?;
+                        } else {
+                            // The panel is already on (woken by something
+                            // else, or by an earlier key): a real action.
+                            app.wake(Instant::now());
+                            if let Some(action) = app.cfg.action_for(&k) {
+                                if app.handle(action, Instant::now()) == Outcome::Quit {
+                                    return Ok(());
+                                }
+                            }
+                            draw(&mut app, &mut terminal)?;
+                        }
                     }
                     Event::Resize(_, _) => {}
                     _ => {}
@@ -285,6 +319,7 @@ fn run(args: Args, cfg: Config) -> io::Result<()> {
                     // The blanker fired since our last check: this key only wakes.
                     app.sleep();
                     wake_panel();
+                    wait_unblank(&blanked);
                     app.wake(Instant::now());
                     draw(&mut app, &mut terminal)?;
                     continue;

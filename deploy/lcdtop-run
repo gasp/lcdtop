@@ -1,0 +1,17 @@
+#!/bin/sh
+# Restart wrapper for lcdtop inside the `lcd` screen session.
+# A clean exit (q / Ctrl-C) closes the window; a crash is logged and restarted.
+BIN="$HOME/.local/bin/lcdtop"
+LOG="${XDG_RUNTIME_DIR:-/tmp}/lcdtop.log"
+while :; do
+    "$BIN" 2>>"$LOG"
+    rc=$?
+    case "$rc" in
+        0) exit 0 ;;                      # q / Ctrl-C: close the window
+        143) continue ;;                  # SIGTERM (update.sh): restart at once
+        *)
+            echo "$(date '+%F %T') lcdtop exited with status $rc, restarting in 5s" >>"$LOG"
+            printf '\033[2J\033[Hlcdtop died (%s)\nrestarting in 5s\nlog: %s\n' "$rc" "$LOG"
+            sleep 5 ;;
+    esac
+done

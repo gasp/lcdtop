@@ -1,42 +1,47 @@
-# pibox-screen: build on the Mac, run on the Pi.
+# lcdtop: build on the Mac, run on the Pi.
 #
-#   make build     cross-compile a static armv7 musl binary (Docker + cargo-zigbuild)
-#   make deploy    copy it to pibox:/usr/local/bin/pibox-screen
-#   make panel     dump what the LCD currently shows
-#   make stats     RSS / CPU of the running app and the backlight state
-#   make test      unit tests (native)
-#   make run       preview in this terminal on a 32x21 grid
-#   make once      print one frame as text
-#   make install   copy deploy/ to the Pi and run install.sh (asks for confirmation there)
+#   make build            cross-compile a static armv7 musl binary (Docker + cargo-zigbuild)
+#   make deploy           copy it to pibox:~/.local/bin/lcdtop (no root)
+#   make panel            dump what the LCD currently shows
+#   make stats            RSS / CPU of the running app, backlight state, last log lines
+#   make test             unit tests (native)
+#   make run              preview in this terminal on a 32x21 grid
+#   make once             print one frame as text
+#   make install          copy deploy/ to the Pi and run install.sh as pi
+#                         (~/.screenrc, ~/.local/bin/lcdtop-run, ~/.lcdtop.toml)
+#   make install-system   the one root step: gpio-key overlays in /boot/firmware/config.txt
+#   *-dry-run             same, printing what would change
 
 HOST    ?= pibox
 SSHUSER ?= pi
 TARGET  ?= armv7-unknown-linux-musleabihf
-IMAGE   ?= pibox-screen-cross
-BIN      = target/cross/$(TARGET)/release/pibox-screen
+IMAGE   ?= lcdtop-cross
+BIN      = target/cross/$(TARGET)/release/lcdtop
 SSH      = ssh $(SSHUSER)@$(HOST)
+DEPLOY   = /tmp/lcdtop-deploy
 
-.PHONY: build image deploy panel stats test run once install install-dry-run clean
+.PHONY: build image deploy panel stats test run once install install-dry-run install-system install-system-dry-run release update clean
 
 image:
 	docker image inspect $(IMAGE) >/dev/null 2>&1 || docker build -t $(IMAGE) docker/
 
 build: image
 	docker run --rm -v "$(CURDIR)":/io -w /io \
-	  -v pibox-screen-cargo-registry:/usr/local/cargo/registry \
+	  -v lcdtop-cargo-registry:/usr/local/cargo/registry \
 	  -e CARGO_TARGET_DIR=/io/target/cross \
 	  $(IMAGE) cargo zigbuild --release --target $(TARGET)
 	@ls -la $(BIN)
 
 deploy: build
-	scp -q $(BIN) $(SSHUSER)@$(HOST):/tmp/pibox-screen.new
-	$(SSH) 'sudo install -m 755 /tmp/pibox-screen.new /usr/local/bin/pibox-screen && rm /tmp/pibox-screen.new && /usr/local/bin/pibox-screen --version'
+	$(SSH) 'mkdir -p ~/.local/bin'
+	scp -q $(BIN) $(SSHUSER)@$(HOST):.local/bin/lcdtop.new
+	$(SSH) 'mv ~/.local/bin/lcdtop.new ~/.local/bin/lcdtop && ~/.local/bin/lcdtop --version'
 
 panel:
 	$(SSH) 'screen -S lcd -X hardcopy /tmp/lcd.txt && sleep 0.3 && cat /tmp/lcd.txt'
 
 stats:
-	$(SSH) 'ps -o pid,rss,pcpu,etime,comm -C pibox-screen; echo "bl_power=$$(cat /sys/class/backlight/backlight_gpio/bl_power)"'
+	$(SSH) 'ps -o pid,rss,pcpu,etime,comm -C lcdtop; echo "bl_power=$$(cat /sys/class/backlight/backlight_gpio/bl_power)"; tail -3 "$${XDG_RUNTIME_DIR:-/tmp}/lcdtop.log" 2>/dev/null'
 
 test:
 	cargo test
@@ -48,12 +53,34 @@ once:
 	cargo run -q -- --once
 
 install:
-	scp -q -r deploy $(SSHUSER)@$(HOST):/tmp/pibox-screen-deploy
-	$(SSH) 'sudo /tmp/pibox-screen-deploy/install.sh'
+	scp -q -r deploy $(SSHUSER)@$(HOST):$(DEPLOY)
+	$(SSH) '$(DEPLOY)/install.sh'
 
 install-dry-run:
-	scp -q -r deploy $(SSHUSER)@$(HOST):/tmp/pibox-screen-deploy
-	$(SSH) 'sudo /tmp/pibox-screen-deploy/install.sh --dry-run'
+	scp -q -r deploy $(SSHUSER)@$(HOST):$(DEPLOY)
+	$(SSH) '$(DEPLOY)/install.sh --dry-run'
+
+install-system:
+	scp -q -r deploy $(SSHUSER)@$(HOST):$(DEPLOY)
+	$(SSH) 'sudo $(DEPLOY)/install.sh --system'
+
+install-system-dry-run:
+	scp -q -r deploy $(SSHUSER)@$(HOST):$(DEPLOY)
+	$(SSH) 'sudo $(DEPLOY)/install.sh --system --dry-run'
 
 clean:
 	cargo clean
+
+# make release V=0.2.0: set the version, commit, tag and push; CI builds the release.
+release:
+	@test -n "$(V)" || { echo "usage: make release V=X.Y.Z"; exit 2; }
+	sed -i '' 's/^version = ".*"/version = "$(V)"/' Cargo.toml
+	cargo check -q
+	git add Cargo.toml Cargo.lock
+	git commit -m "Release v$(V)"
+	git tag -a v$(V) -m "v$(V)"
+	git push origin main v$(V)
+
+# make update: have the Pi pull the latest GitHub release and restart.
+update:
+	$(SSH) '~/.local/bin/lcdtop-update'
