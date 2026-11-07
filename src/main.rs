@@ -206,9 +206,16 @@ fn run(args: Args, cfg: Config) -> io::Result<()> {
     crossterm::terminal::enable_raw_mode()?;
     let _guard = TerminalGuard;
     let mut stdout = io::stdout();
-    crossterm::execute!(stdout, crossterm::terminal::EnterAlternateScreen, crossterm::cursor::Hide)?;
+    // Clear via crossterm rather than `Terminal::clear`: the latter queries the
+    // cursor position (ESC [ 6 n) and a freshly created `screen` window does
+    // not answer in time, which made the first start after boot fail.
+    crossterm::execute!(
+        stdout,
+        crossterm::terminal::EnterAlternateScreen,
+        crossterm::cursor::Hide,
+        crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
+    )?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
-    terminal.clear()?;
 
     let mut app = App::new(cfg, args.screen);
     let bl_path = app.cfg.bl_power_path.clone();

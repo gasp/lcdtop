@@ -11,6 +11,9 @@ hardstatus off
 # A window whose command dies stays visible with a notice instead of vanishing:
 # press k to close it or r to respawn the command.
 zombie kr
-screen -t status 0 /home/pi/.local/bin/lcdtop-run
+# The shell first, the status window last: windows are created asynchronously
+# and the last one created is the one shown, so this keeps window 0 on the LCD
+# even if `select 0` runs before window 0 exists.
 screen -t shell 1
+screen -t status 0 /home/pi/.local/bin/lcdtop-run
 select 0
