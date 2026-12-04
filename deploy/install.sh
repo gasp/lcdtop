@@ -45,18 +45,35 @@ put() {
 if [ "$SYSTEM" -eq 1 ]; then
     CFG=/boot/firmware/config.txt
     echo "## gpio-key overlays in $CFG (root)"
-    if grep -q 'label=lcdkey3' "$CFG"; then
-        echo "= $CFG already has the lcdtop overlays"
-    else
-        backup "$CFG"
-        echo "+ append config.txt.snippet to $CFG"
-        if [ "$DRY" -eq 1 ]; then
-            sed 's/^/    /' "$HERE/config.txt.snippet"
-        else
-            { echo; cat "$HERE/config.txt.snippet"; } >> "$CFG"
-        fi
-        echo "Reboot for the new buttons:  sudo systemctl reboot"
+    # The block is delimited by markers so it can be replaced, not just added:
+    # the keycodes change when the panel is remounted. The first version
+    # shipped without markers, so that one is matched by its comment header
+    # and its last overlay line instead.
+    STRIP="/^# >>> lcdtop buttons >>>$/,/^# <<< lcdtop buttons <<<$/d
+/^# lcdtop: expose every button/,/label=lcdpress$/d"
+    if [ "$(sed -n '/^# >>> lcdtop buttons >>>$/,/^# <<< lcdtop buttons <<<$/p' "$CFG")" \
+       = "$(cat "$HERE/config.txt.snippet")" ]; then
+        echo "= $CFG already has these overlays"
+        exit 0
     fi
+    backup "$CFG"
+    echo "+ write the lcdtop button block into $CFG"
+    if [ "$DRY" -eq 1 ]; then
+        sed 's/^/    /' "$HERE/config.txt.snippet"
+    else
+        TMP=$(mktemp)
+        # The command substitution drops trailing newlines, so repeated runs
+        # do not pile up blank lines at the end of the file.
+        {
+            printf '%s\n\n' "$(sed "$STRIP" "$CFG")"
+            cat "$HERE/config.txt.snippet"
+        } > "$TMP"
+        # Write through the existing file: the boot partition is FAT and the
+        # firmware wants this exact path, so do not replace the inode.
+        cat "$TMP" > "$CFG"
+        rm -f "$TMP"
+    fi
+    echo "Reboot for the new buttons:  sudo systemctl reboot"
     exit 0
 fi
 

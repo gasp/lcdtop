@@ -1,10 +1,19 @@
-# lcdtop: expose every button of the 1.44" LCD hat as a keyboard key.
-# KEY1 (gpio 21) is already keycode 183 = F13 above; the rest follow the same scheme.
-# Joystick: UP/DOWN/LEFT/RIGHT/ENTER, KEY3 = F15 (185). KEY2 (gpio 20) is left out:
-# the button is broken on this hat.
+# >>> lcdtop buttons >>>
+# Expose every button of the 1.44" LCD hat as a keyboard key.
+# KEY1 (gpio 21) is already keycode 183 = F13 above; the rest follow the scheme.
+# KEY2 (gpio 20) is left out: the button is broken on this hat.
+#
+# The panel is mounted upside down relative to the board, so the joystick's
+# physical axes are inverted against what you read on screen: the switch the
+# Waveshare docs call UP (gpio 6) sits at the bottom of the picture. The
+# keycodes below are therefore swapped on both axes, so the kernel reports the
+# direction you see rather than the direction the board is wired for. Every
+# consumer then agrees -- lcdtop, the shell in window 1, and arrow keys typed
+# over ssh. Undo the swap here if the display is ever rotated in hardware.
 dtoverlay=gpio-key,gpio=16,active_low=1,gpio_pull=up,keycode=185,label=lcdkey3
-dtoverlay=gpio-key,gpio=6,active_low=1,gpio_pull=up,keycode=103,label=lcdup
-dtoverlay=gpio-key,gpio=19,active_low=1,gpio_pull=up,keycode=108,label=lcddown
-dtoverlay=gpio-key,gpio=5,active_low=1,gpio_pull=up,keycode=105,label=lcdleft
-dtoverlay=gpio-key,gpio=26,active_low=1,gpio_pull=up,keycode=106,label=lcdright
+dtoverlay=gpio-key,gpio=19,active_low=1,gpio_pull=up,keycode=103,label=lcdup
+dtoverlay=gpio-key,gpio=6,active_low=1,gpio_pull=up,keycode=108,label=lcddown
+dtoverlay=gpio-key,gpio=26,active_low=1,gpio_pull=up,keycode=105,label=lcdleft
+dtoverlay=gpio-key,gpio=5,active_low=1,gpio_pull=up,keycode=106,label=lcdright
 dtoverlay=gpio-key,gpio=13,active_low=1,gpio_pull=up,keycode=28,label=lcdpress
+# <<< lcdtop buttons <<<
