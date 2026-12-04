@@ -83,6 +83,9 @@ put "$HERE/lcdtop-run" "$HOME/.local/bin/lcdtop-run" 755
 echo "## 1b. release updater"
 put "$HERE/update.sh" "$HOME/.local/bin/lcdtop-update" 755
 
+echo "## 1c. lcdctl (drive the panel from a shell)"
+put "$HERE/lcdctl" "$HOME/lcdctl" 755
+
 echo "## 2. ~/.screenrc for the lcd session"
 put "$HERE/screenrc" "$HOME/.screenrc" 644
 

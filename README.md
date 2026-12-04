@@ -153,38 +153,83 @@ replaces is backed up as `<file>.bak-<timestamp>`; `make install-dry-run` only p
 - `lcdtop-run` -> `~/.local/bin/`: restarts the app after a crash, logs to
   `$XDG_RUNTIME_DIR/lcdtop.log`
 - `lcdtop.toml` -> `~/.lcdtop.toml` (only if absent)
+- `lcdctl` -> `~/lcdctl`: shell control of the panel, see [Scripting the panel](#scripting-the-panel-lcdctl)
 
 Then `screen -S lcd -X quit`: the service recreates the session within 2 s with the
 new screenrc.
 
 The joystick and KEY3 need `gpio-key` overlays, which live in `/boot/firmware/config.txt`
-(root, reboot): `make install-system` appends `deploy/config.txt.snippet` after backing
-the file up. Without it only KEY1 works (it is already an overlay).
+(root, reboot): `make install-system` backs the file up and writes
+`deploy/config.txt.snippet` into it, replacing any earlier copy of the block. Without
+it only KEY1 works (it is already an overlay).
 
 ## Releases and updating from the Pi
 
 Pushing a tag `vX.Y.Z` makes the `release` workflow build the static armv7 binary and
-attach it (plus a sha256) to a GitHub release. On the Pi, `lcdtop-update`
-(installed by `install.sh`) downloads the latest release into `~/.local/bin`, checks
-the hash and restarts the running app. No ssh from the Mac needed:
+attach it (plus a sha256) to a GitHub release. `lcdtop-update` (installed by
+`install.sh`) pulls that release down on the Pi itself, checks the hash, writes it into
+`~/.local/bin` and restarts the running app, so updating needs no cross-build:
 
 ```sh
-make release V=0.2.0       # bump Cargo.toml, commit, tag v0.2.0, push -> CI builds
-ssh pi@pibox lcdtop-update        # or run it on the Pi; `lcdtop-update v0.2.0` pins a tag
+make release V=0.2.0    # bump Cargo.toml, commit, tag v0.2.0, push -> CI builds
+make update             # ask the Pi to fetch and install it
 ```
+
+Typed into a shell on the Pi, `lcdtop-update` works on its own -- `~/.local/bin` is on
+PATH there. Over ssh it needs the path: `ssh pi@pibox .local/bin/lcdtop-update`.
+A tag argument pins a version (`lcdtop-update v0.2.0`).
 
 `ci` runs `cargo test` on every push.
 
 ## Attach from ssh
 
+Each `screen -x` display has its own current window, so an attached ssh session
+can sit on the shell while the panel shows the status screen. `C-a 0` puts your
+display back on the status window; `-p 0` makes `hardcopy` dump the panel's one
+regardless of where your display is.
+
 ```sh
 screen -x lcd                                   # watch / drive the panel (C-a 1 = shell window)
-screen -S lcd -X hardcopy /tmp/lcd.txt; cat /tmp/lcd.txt
+screen -S lcd -p 0 -X hardcopy /tmp/lcd.txt; cat /tmp/lcd.txt   # -p 0 = the status window
 ```
+
+## Scripting the panel (`lcdctl`)
+
+`~/lcdctl` (from `deploy/lcdctl`) wraps the above so the panel can be driven from a
+script or over `ssh pi@pibox ~/lcdctl ...`. A "button press" is a key stuffed into
+window 0 with `screen -X stuff`; reading the panel is `hardcopy -p 0`.
+
+```
+lcdctl status            service, panel on/off, current screen
+lcdctl show              text dump of what the panel shows
+lcdctl on | off          wake / blank now (off uses sudo; any button wakes it)
+lcdctl timeout <min>     idle time before blanking (0 = never)
+lcdctl screen info|net|usage|1-3
+lcdctl next|prev|toggle|up|down|refresh
+lcdctl key <chars>       raw keys to lcdtop
+lcdctl restart           restart lcdtop (lcdtop-run respawns it)
+```
+
+- **Jumping to a screen:** lcdtop has no "go to screen N" key, so `screen` reads the
+  current one from the menu's KEY3 hint (`keys`/`no keys` = info, `rates`/`totals` =
+  net, `by cpu`/`by mem` = usage) and presses `l` the right number of times. If the menu
+  cannot be read, it restarts lcdtop, which always starts on info. Keep the hints
+  distinct if screens are added, and add the new screen to `SCREENS` in the script.
+- **Waking:** every key command wakes the panel first, since a key sent to a blanked
+  panel only wakes it and is not dispatched. `ESC [ 13 ]` to `/dev/tty1` undoes the
+  idle blanker, but **not** a forced blank (`lcdctl off`). That needs the TIOCLINUX
+  poke (`setterm --blank poke < /dev/tty1`), which is root-only from outside tty1, so
+  `lcdctl` falls back to `sudo -n` for it.
+- **`off`:** `setterm --blank force` issues its ioctl on **stdin**, so tty1 must be
+  both stdin and stdout (`< /dev/tty1 > /dev/tty1`); without that it fails with
+  `Inappropriate ioctl for device`.
+- `timeout` writes `ESC [ 9 ; n ]` to tty1 (no root). It lasts until the next
+  `lcd-console` restart, which sets `LCD_BLANK_MIN` again.
+- `restart` resets in-memory state (key log, sort order, current screen).
 
 ## Running on macOS
 
 Linux data sources live behind `#[cfg(target_os = "linux")]`; elsewhere a fake provider
 feeds the same screens. `lcdtop --size 32x21` previews the grid, `--once` prints a
-frame, `--screen N` picks the screen, `--bl-power FILE` points the sleep logic at any
-file (write `4` into it to simulate the blanker).
+frame as plain text, `--screen N` picks the screen, `--bl-power FILE` points the sleep
+logic at any file (write `4` into it to simulate the blanker).

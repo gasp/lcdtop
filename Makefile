@@ -39,8 +39,10 @@ deploy: build
 	scp -q $(BIN) $(SSHUSER)@$(HOST):.local/bin/lcdtop.new
 	$(SSH) 'mv ~/.local/bin/lcdtop.new ~/.local/bin/lcdtop && ~/.local/bin/lcdtop --version'
 
+# -p 0 names the status window: without it hardcopy dumps whatever window the
+# most recent display is on, which is the shell as soon as someone `screen -x`es.
 panel:
-	$(SSH) 'screen -S lcd -X hardcopy /tmp/lcd.txt && sleep 0.3 && cat /tmp/lcd.txt'
+	$(SSH) 'screen -S lcd -p 0 -X hardcopy /tmp/lcd.txt && sleep 0.3 && cat /tmp/lcd.txt'
 
 stats:
 	$(SSH) 'ps -o pid,rss,pcpu,etime,comm -C lcdtop; echo "bl_power=$$(cat /sys/class/backlight/backlight_gpio/bl_power)"; tail -3 "$${XDG_RUNTIME_DIR:-/tmp}/lcdtop.log" 2>/dev/null'

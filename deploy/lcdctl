@@ -1,0 +1,135 @@
+#!/bin/sh
+# lcdctl -- drive the 1.44" LCD hat on pibox from a shell.
+#
+# The panel shows GNU screen session `lcd` (lcd-console.service); window 0 runs
+# lcdtop, which reads keys on stdin. So "pressing a button" here is just
+# `screen -X stuff <key>` into window 0. Sleep/wake is the kernel console
+# blanker on tty1 (backlight bl_power 4 = off, 0 = on).
+
+SESSION=lcd
+WIN=0
+TTY=/dev/tty1
+BL=/sys/class/backlight/backlight_gpio/bl_power
+SCREENS="info net usage"          # menu order in lcdtop
+
+usage() {
+    cat <<'EOF'
+usage: lcdctl <command>
+
+  status            service, backlight, current screen
+  show              print what the panel shows (text dump)
+  on | wake         light the panel up
+  off | sleep       blank the panel now (sudo); any button wakes it
+  timeout <min>     blank after <min> minutes idle (0 = never)
+  screen <name|n>   go to info|net|usage (or 1|2|3)
+  next | prev       next / previous screen      (KEY1 / joystick left-right)
+  toggle            screen action: keys / rates-totals / cpu-mem sort (KEY3)
+  up | down         scroll                      (joystick up/down)
+  refresh           refresh now                 (joystick press)
+  key <chars>       send raw keys to lcdtop
+  restart           restart lcdtop (lcdtop-run respawns it)
+EOF
+}
+
+die() { echo "lcdctl: $*" >&2; exit 1; }
+
+have_session() { screen -ls 2>/dev/null | grep -q "[0-9]\.$SESSION[[:space:]]"; }
+
+stuff() {
+    have_session || die "no screen session '$SESSION' (systemctl status lcd-console)"
+    screen -S "$SESSION" -p "$WIN" -X stuff "$1"
+}
+
+dump() {
+    f="${XDG_RUNTIME_DIR:-/tmp}/lcdctl.$$"
+    have_session || die "no screen session '$SESSION'"
+    screen -S "$SESSION" -p "$WIN" -X hardcopy "$f"
+    sleep 0.2
+    sed 's/[[:space:]]*$//' "$f"
+    rm -f "$f"
+}
+
+is_on() { [ "$(cat "$BL" 2>/dev/null)" != 4 ]; }
+
+wake() {
+    is_on && return 0
+    # ESC[13] undoes the idle blanker, but not `lcdctl off` (a forced blank):
+    # that one needs the TIOCLINUX poke, which wants root from outside tty1.
+    printf '\033[13]' > "$TTY" || die "cannot write $TTY"
+    sleep 0.3
+    is_on || sudo -n sh -c "setterm --term linux --blank poke < $TTY > $TTY"
+    sleep 0.5      # lcdtop polls bl_power; let it notice before keys are sent
+}
+
+# Current screen from the menu's right-hand hint (last non-empty line).
+current() {
+    hint=$(dump | grep -v '^$' | tail -n 1)
+    case "$hint" in
+        *keys)              echo info ;;
+        *rates|*totals)     echo net ;;
+        *"by cpu"|*"by mem") echo usage ;;
+        *)                  echo unknown ;;
+    esac
+}
+
+index_of() {
+    i=1
+    for s in $SCREENS; do
+        [ "$s" = "$1" ] && { echo "$i"; return; }
+        i=$((i + 1))
+    done
+    echo 0
+}
+
+goto() {
+    case "$1" in
+        1|2|3) want=$(echo $SCREENS | cut -d' ' -f"$1") ;;
+        *)     want=$1 ;;
+    esac
+    to=$(index_of "$want")
+    [ "$to" -gt 0 ] || die "unknown screen '$1' (info, net, usage)"
+    wake
+    cur=$(current)
+    if [ "$cur" = unknown ]; then
+        # menu not readable (splash, crashed app): restart lands on screen 1
+        restart
+        sleep 2
+        cur=info
+    fi
+    from=$(index_of "$cur")
+    n=$(( (to - from + 3) % 3 ))
+    while [ "$n" -gt 0 ]; do stuff l; n=$((n - 1)); sleep 0.1; done
+    echo "$want"
+}
+
+restart() {
+    pkill -TERM -x lcdtop || die "lcdtop is not running"
+}
+
+key() { wake; stuff "$1"; }
+
+case "$1" in
+    status)
+        printf 'service  %s\n' "$(systemctl is-active lcd-console)"
+        if is_on; then printf 'panel    on\n'; else printf 'panel    off (blanked)\n'; fi
+        printf 'screen   %s\n' "$(current)"
+        pgrep -x lcdtop >/dev/null && echo 'lcdtop   running' || echo 'lcdtop   NOT running'
+        ;;
+    show)           dump ;;
+    on|wake)        wake ;;
+    off|sleep)      sudo sh -c "setterm --term linux --blank force < $TTY > $TTY" ;;
+    timeout)
+        [ -n "$2" ] || die "timeout needs minutes"
+        printf '\033[9;%d]' "$2" > "$TTY" ;;
+    screen|goto)    [ -n "$2" ] || die "screen needs a name"; goto "$2" ;;
+    next)           key l ;;
+    prev)           key h ;;
+    toggle)         key t ;;
+    up)             key k ;;
+    down)           key j ;;
+    refresh)        key r ;;
+    key)            [ -n "$2" ] || die "key needs characters"; key "$2" ;;
+    restart)        restart ;;
+    ""|-h|--help|help) usage ;;
+    *)              usage >&2; exit 2 ;;
+esac
