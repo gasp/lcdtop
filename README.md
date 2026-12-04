@@ -220,6 +220,13 @@ lcdctl restart           restart lcdtop (lcdtop-run respawns it)
   idle blanker, but **not** a forced blank (`lcdctl off`). That needs the TIOCLINUX
   poke (`setterm --blank poke < /dev/tty1`), which is root-only from outside tty1, so
   `lcdctl` falls back to `sudo -n` for it.
+- **Waiting for the redraw:** lighting the backlight is not enough. A blanked lcdtop
+  blocks on stdin and only re-reads `bl_power` every `refresh.sleep_poll` seconds, and
+  one that *started* blanked never drew a frame at all, so the window `hardcopy` reads
+  still holds `lcdtop-run`'s loading screen. `wake` therefore sends `r` -- which breaks
+  the wait at once and is only a refresh -- then blocks until the menu is readable.
+  Without that, `screen` would read the current screen as unknown and restart lcdtop
+  to get back to a known one.
 - **`off`:** `setterm --blank force` issues its ioctl on **stdin**, so tty1 must be
   both stdin and stdout (`< /dev/tty1 > /dev/tty1`); without that it fails with
   `Inappropriate ioctl for device`.

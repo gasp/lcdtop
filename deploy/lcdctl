@@ -51,6 +51,17 @@ dump() {
 
 is_on() { [ "$(cat "$BL" 2>/dev/null)" != 4 ]; }
 
+# Wait (bounded) for a readable UI frame. `dump` sleeps 0.2s per call, so the
+# loop paces itself; ~4s is far longer than a redraw takes.
+ready() {
+    i=0
+    while [ "$i" -lt 20 ]; do
+        [ "$(screen_of "$(hint)")" != unknown ] && return 0
+        i=$((i + 1))
+    done
+    return 1
+}
+
 wake() {
     is_on && return 0
     # ESC[13] undoes the idle blanker, but not `lcdctl off` (a forced blank):
@@ -58,18 +69,34 @@ wake() {
     printf '\033[13]' > "$TTY" || die "cannot write $TTY"
     sleep 0.3
     is_on || sudo -n sh -c "setterm --term linux --blank poke < $TTY > $TTY"
-    sleep 0.5      # lcdtop polls bl_power; let it notice before keys are sent
+    # The backlight is back on, but lcdtop need not have noticed: while blanked
+    # it blocks on stdin and only re-reads bl_power every refresh.sleep_poll
+    # seconds (10 by default), so the panel can stay dark that long. And an app
+    # that *started* blanked never drew at all -- it skips the startup frame
+    # and sleeps -- so the window buffer `dump` reads still holds lcdtop-run's
+    # loading screen, which has no menu to read the current screen off. A key
+    # breaks the wait at once; `r` is only a refresh, harmless when awake.
+    stuff r
+    ready
 }
 
-# Current screen from the menu's right-hand hint (last non-empty line).
-current() {
-    hint=$(dump | grep -v '^$' | tail -n 1)
-    case "$hint" in
-        *keys)              echo info ;;
-        *rates|*totals)     echo net ;;
+# The menu's right-hand KEY3 hint: the last non-empty line of the panel.
+hint() { dump | grep -v '^$' | tail -n 1; }
+
+# Which screen that hint belongs to. `unknown` also covers the startup frame,
+# which is what the buffer holds after a restart.
+screen_of() {
+    case "$1" in
+        *keys)               echo info ;;
+        *rates|*totals)      echo net ;;
         *"by cpu"|*"by mem") echo usage ;;
-        *)                  echo unknown ;;
+        *)                   echo unknown ;;
     esac
+}
+
+current() {
+    is_on || { echo blanked; return; }
+    screen_of "$(hint)"
 }
 
 index_of() {
