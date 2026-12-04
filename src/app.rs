@@ -1,7 +1,13 @@
-//! Application state: which screen is shown, refresh timing, sleep/wake.
+//! Application state and the frame around the screens: a top bar with the
+//! host and the clock, the current screen's body, and a bottom menu whose
+//! current entry is highlighted.
 
 use crate::config::{Action, Config};
 use crate::screens::{info::Info, network::Network, usage::Usage, Screen};
+use crate::{fmt, sys, theme, ui};
+use crossterm::event::KeyEvent;
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +21,7 @@ pub struct App {
     screens: Vec<Box<dyn Screen>>,
     current: usize,
     pub asleep: bool,
+    host: String,
     last_refresh: Option<Instant>,
 }
 
@@ -23,7 +30,9 @@ impl App {
         let screens: Vec<Box<dyn Screen>> =
             vec![Box::new(Info::default()), Box::new(Network::default()), Box::new(Usage::default())];
         let current = start.min(screens.len() - 1);
-        let mut app = App { cfg, screens, current, asleep: false, last_refresh: None };
+        let host = sys::hostname().unwrap_or_else(|| "pi".to_string());
+        let mut app =
+            App { cfg, screens, current, asleep: false, host, last_refresh: None };
         app.screens[current].enter();
         app
     }
@@ -69,6 +78,26 @@ impl App {
         self.refresh(now);
     }
 
+    /// Record a key press on every screen, whether or not it is bound. The
+    /// key log on the Info screen needs keys that arrive while another screen
+    /// is current, so this goes to all of them.
+    pub fn note_key(&mut self, key: &KeyEvent) {
+        let action = self.cfg.action_for(key);
+        for s in &mut self.screens {
+            s.note_key(key, action);
+        }
+    }
+
+    /// A key press: log it, then run whatever it is bound to. An unbound key
+    /// still redraws, so the key log shows it straight away.
+    pub fn on_key(&mut self, key: &KeyEvent, now: Instant) -> Outcome {
+        self.note_key(key);
+        match self.cfg.action_for(key) {
+            Some(action) => self.handle(action, now),
+            None => Outcome::Redraw,
+        }
+    }
+
     pub fn handle(&mut self, action: Action, now: Instant) -> Outcome {
         let n = self.screens.len();
         match action {
@@ -83,22 +112,73 @@ impl App {
         Outcome::Redraw
     }
 
-    /// Header plus body, at most `height` lines of at most `width` columns.
-    pub fn render(&mut self, width: usize, height: usize) -> Vec<String> {
+    /// `lcdtop  host                  12:34:56`
+    fn top_bar(&self, width: usize) -> Line<'static> {
+        let clock = fmt::now_local();
+        let clock = clock[clock.len().saturating_sub(8)..].to_string();
+        let name = env!("CARGO_PKG_NAME").to_string();
+        let gap = width
+            .saturating_sub(name.chars().count() + 1 + self.host.chars().count() + clock.len() + 1);
+        ui::fit(
+            vec![
+                Span::styled(name, theme::BRAND),
+                Span::styled(" ", theme::MUTED),
+                Span::styled(fmt::ascii(&self.host, width), theme::VALUE),
+                Span::styled(" ".repeat(gap), Style::default()),
+                Span::styled(clock, theme::STRONG),
+            ],
+            width,
+            Style::default(),
+        )
+    }
+
+    /// ` info  net  usage        k3 by cpu`, the current entry highlighted.
+    fn menu(&self, width: usize) -> Line<'static> {
+        let mut spans: Vec<Span<'static>> = Vec::with_capacity(self.screens.len() * 2 + 2);
+        let mut used = 0usize;
+        for (i, s) in self.screens.iter().enumerate() {
+            let label = format!(" {} ", s.name());
+            used += label.chars().count();
+            let style = if i == self.current { theme::MENU_ON } else { theme::MENU_OFF };
+            spans.push(Span::styled(label, style));
+        }
+        let hint = match self.screens[self.current].toggle_hint() {
+            Some(h) => format!("k3 {} ", h),
+            None => String::new(),
+        };
+        let gap = width.saturating_sub(used + hint.chars().count());
+        spans.push(Span::styled(" ".repeat(gap), Style::default()));
+        spans.push(Span::styled(hint, theme::MENU_HINT));
+        ui::fit(spans, width, Style::default())
+    }
+
+    /// Top bar, body and menu: exactly `height` lines of `width` columns.
+    pub fn render(&mut self, width: usize, height: usize) -> Vec<Line<'static>> {
         let mut lines = Vec::with_capacity(height);
         if height == 0 || width == 0 {
             return lines;
         }
-        let pos = format!("{}/{}", self.current + 1, self.screens.len());
-        let name = self.screens[self.current].name();
-        let header = if width > pos.len() + 1 {
-            format!("{:<w$}{}", name, pos, w = width - pos.len())
-        } else {
-            name.to_string()
-        };
-        lines.push(crate::fmt::ascii(&header, width));
-        lines.extend(self.screens[self.current].render(width, height - 1));
+        lines.push(self.top_bar(width));
+        // The menu only earns its row once there is a body to label.
+        let menu = height >= 3;
+        let body = height - 1 - usize::from(menu);
+        if body > 0 {
+            lines.extend(self.screens[self.current].render(width, body));
+        }
+        // A screen may hand back fewer lines than it was given.
+        while lines.len() < height - usize::from(menu) {
+            lines.push(ui::blank(width));
+        }
+        if menu {
+            lines.push(self.menu(width));
+        }
+        lines.truncate(height);
         lines
+    }
+
+    /// The same frame as plain text, for `--once` and the tests.
+    pub fn render_text(&mut self, width: usize, height: usize) -> Vec<String> {
+        self.render(width, height).iter().map(ui::to_text).collect()
     }
 }
 
@@ -111,29 +191,38 @@ mod tests {
         let mut app = App::new(Config::default(), 0);
         let now = Instant::now();
         app.refresh(now);
-        let lines = app.render(32, 21);
-        assert_eq!(lines[0], "Info                         1/3");
-        assert!(lines.len() <= 21);
-        assert!(lines.iter().all(|l| l.len() <= 32 && l.is_ascii()));
+        let lines = app.render_text(32, 21);
+        assert_eq!(lines.len(), 21);
+        assert!(lines[0].starts_with("lcdtop"));
+        assert!(lines.iter().all(|l| l.chars().count() == 32 && l.is_ascii()), "{lines:#?}");
+        assert!(lines[20].starts_with(" info  net  usage"));
 
         assert_eq!(app.handle(Action::Prev, now), Outcome::Redraw);
-        assert!(app.render(32, 21)[0].starts_with("Usage"));
-        assert!(app.render(32, 21)[0].ends_with("3/3"));
+        assert!(app.render_text(32, 21)[20].contains("usage"));
         app.handle(Action::Next, now);
-        assert!(app.render(32, 21)[0].starts_with("Info"));
         app.handle(Action::Next, now);
-        assert!(app.render(32, 21)[0].starts_with("Network"));
+        assert!(app.render_text(32, 21)[20].contains("k3 rates"));
         assert_eq!(app.handle(Action::Quit, now), Outcome::Quit);
+    }
+
+    #[test]
+    fn menu_marks_the_current_screen() {
+        let mut app = App::new(Config::default(), 2);
+        app.refresh(Instant::now());
+        let menu = app.menu(32);
+        let on: Vec<&str> =
+            menu.iter().filter(|s| s.style == theme::MENU_ON).map(|s| s.content.as_ref()).collect();
+        assert_eq!(on, vec![" usage "]);
     }
 
     #[test]
     fn tiny_sizes_do_not_panic() {
         let mut app = App::new(Config::default(), 2);
         app.refresh(Instant::now());
-        for (w, h) in [(0, 0), (1, 1), (5, 2), (32, 1), (80, 50), (10, 21)] {
-            let lines = app.render(w, h);
+        for (w, h) in [(0, 0), (1, 1), (5, 2), (32, 1), (32, 3), (80, 50), (10, 21)] {
+            let lines = app.render_text(w, h);
             assert!(lines.len() <= h);
-            assert!(lines.iter().all(|l| l.len() <= w));
+            assert!(lines.iter().all(|l| l.chars().count() == w), "{w}x{h}: {lines:#?}");
         }
     }
 

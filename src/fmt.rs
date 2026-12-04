@@ -32,30 +32,6 @@ pub fn uptime(secs: u64) -> String {
     format!("{}d {:02}:{:02}", days, hours, mins)
 }
 
-/// A `####....` bar of `width` cells for a fraction in `0..=1`.
-pub fn bar(frac: f64, width: usize) -> String {
-    let frac = if frac.is_nan() { 0.0 } else { frac.clamp(0.0, 1.0) };
-    let filled = (frac * width as f64).round() as usize;
-    let mut s = String::with_capacity(width);
-    for i in 0..width {
-        s.push(if i < filled { '#' } else { '.' });
-    }
-    s
-}
-
-/// A `[####....] 42%` meter: 4-char label, bar, percentage. 31 columns for a 20-wide bar.
-pub fn meter(label: &str, frac: Option<f64>, bar_width: usize) -> String {
-    match frac {
-        Some(f) => format!(
-            "{:<4}[{}] {:>3}%",
-            label,
-            bar(f, bar_width),
-            (f.clamp(0.0, 1.0) * 100.0).round() as u32
-        ),
-        None => format!("{:<4}[{}]  n/a", label, bar(0.0, bar_width)),
-    }
-}
-
 /// Percentage with one decimal, at most 5 characters (`100.0` -> `100`).
 pub fn pct1(p: f64) -> String {
     if p >= 99.95 {
@@ -116,17 +92,6 @@ mod tests {
     fn uptime_format() {
         assert_eq!(uptime(0), "0d 00:00");
         assert_eq!(uptime(3 * 86_400 + 4 * 3600 + 12 * 60 + 59), "3d 04:12");
-    }
-
-    #[test]
-    fn bar_and_meter() {
-        assert_eq!(bar(0.5, 8), "####....");
-        assert_eq!(bar(2.0, 4), "####");
-        assert_eq!(bar(-1.0, 4), "....");
-        let m = meter("cpu", Some(0.42), 20);
-        assert_eq!(m, "cpu [########............]  42%");
-        assert_eq!(m.len(), 31);
-        assert_eq!(meter("mem", None, 20).len(), 31);
     }
 
     #[test]

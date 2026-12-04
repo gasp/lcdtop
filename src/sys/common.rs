@@ -92,6 +92,13 @@ pub fn clock_ticks() -> u64 {
     if v > 0 { v as u64 } else { 100 }
 }
 
+/// Online CPUs, for scaling the load average.
+pub fn cpu_count() -> usize {
+    // SAFETY: sysconf has no preconditions.
+    let v = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    if v > 0 { v as usize } else { 1 }
+}
+
 pub fn page_size() -> u64 {
     // SAFETY: sysconf has no preconditions.
     let v = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };

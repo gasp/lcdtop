@@ -5,13 +5,65 @@ System status on the 1.44" LCD hat (128x128, 32x21 characters) of the Raspberry 
 that runs as window 0 of the `lcd` GNU screen session on `tty1`, so it can be watched
 and driven over ssh with `screen -x lcd`.
 
+## Layout
+
+Every frame is a top bar, the current screen, and a menu on the bottom row whose
+current entry is highlighted:
+
+```
+lcdtop pibox           09:54:24     <- app, host, clock
+ cpu                        50%     <- section band: title and headline value
+[##############              ]      <- total CPU, green -> yellow -> red
+                       #            \
+            #       # ##             | 32 s of CPU history, four rows,
+      #  # ##  #  ####### #          | newest sample on the right
+   ####################### ###      /
+0[###  ]1[#    ]2[##   ]3[#    ]    <- per-core bars
+ mem                  226M/921M
+mem [#####           ]  25%
+swp [                ]   0%
+dsk [#########       ] 438G/460G
+ proc              cpu%*     rss
+systemd              45.8    4.7M
+...
+ info  net  usage      k3 by cpu    <- menu, current entry highlighted
+```
+
+The panel's Tom Thumb 4x6 console font has no box-drawing or block glyphs, so
+nothing is drawn with them: bars and graphs are spaces carrying a background
+colour, which needs no glyph at all. Only the eight ANSI colours and BOLD are
+used — the Linux framebuffer console has no bright backgrounds and no dim.
+
 ## Screens
 
-| # | Name | Shows | KEY3 |
+| # | Menu | Shows | KEY3 |
 |---|------|-------|------|
-| 1 | Info | hostname, model, OS, kernel, date/time, uptime, load, CPU temp, under-voltage, throttle bits, app version | - |
-| 2 | Network | per interface: state, IPv4, rx/tx; gateway, DNS, wifi signal + SSID | rates / totals |
-| 3 | Usage | CPU total + per core bars, memory, swap, root disk, process list | sort by cpu / mem |
+| 1 | `info` | host, model, OS, kernel, date, uptime; temperature and load meters, under-voltage, throttle bits; the key log | show / hide the key log |
+| 2 | `net` | a band per interface with rx/tx meters scaled to the fastest rate seen, wifi signal + SSID; gateway and DNS | rates / totals |
+| 3 | `usage` | CPU meter, 32 s history graph, per-core bars, memory, swap, root disk, process list | sort by cpu / mem |
+
+Interfaces are ordered by usefulness: running and addressed first. `lo` never
+appears — `/proc/net/dev` parsing skips it.
+
+### The key log
+
+The hat buttons arrive as ordinary keyboard keys, so when a button does nothing
+the question is always "did a key arrive at all, and which one?". The bottom of
+the Info screen answers both: every press is listed newest first, with the
+action it resolved to, repeats collapsed into `x3`, and a running total.
+
+```
+ keys                 7 pressed
+F13       next          x3
+Up        up
+F16       unbound
+```
+
+`unbound` in yellow means the key reached the app but no binding matched — add
+it under `[keys]` in `~/.lcdtop.toml`, spelled exactly as the log prints it.
+Nothing at all means the key never arrived: check the `gpio-key` overlay.
+Keys that only wake the panel are logged too, so a wake press is visible rather
+than silently swallowed. KEY3 hides the log.
 
 ## Buttons
 
@@ -28,6 +80,40 @@ Every button is a keyboard key (`gpio-key` overlays), so the same keys work from
 | ssh only | h j k l t r, Tab | same as above; `q` or Ctrl-C quits |
 
 The map lives in `~/.lcdtop.toml` (see `deploy/lcdtop.toml`).
+
+### The panel is mounted upside down
+
+The LCD sits 180 degrees from the board, so the joystick's physical axes run
+opposite to what you read on screen: the switch Waveshare calls UP (gpio 6) is
+at the *bottom* of the picture, and pressing left used to move right.
+
+That is fixed once, in the `gpio-key` overlays (`deploy/config.txt.snippet`),
+by swapping the keycodes on both axes -- gpio 6 reports `Down`, gpio 19 `Up`,
+gpio 5 `Right`, gpio 26 `Left`. The kernel then reports the direction you see,
+so everything downstream agrees: lcdtop, the shell in window 1, and arrow keys
+typed over ssh all mean the same thing. Nothing in the app knows about it.
+
+Undo the swap in the snippet and re-run `make install-system` if the display is
+ever rotated in hardware (the `hardware-specs` notes cover why fbcon rotation
+does not work on this panel). The block is delimited by `# >>> lcdtop buttons`
+markers, so re-running replaces it instead of appending a second copy.
+
+## Startup
+
+Reading the binary off the SD card and taking the first two `/proc` samples is
+slow enough to read as a blank panel, so nothing waits for it:
+
+1. `lcdtop-run` paints the startup frame from the shell, before the binary is
+   even loaded.
+2. `lcdtop` draws the same frame as its very first act, then samples, then
+   fills the bar over `[startup] splash` seconds (0.7 by default) while it
+   takes the second sample.
+3. The first real frame therefore shows actual CPU percentages and rates
+   instead of a screen full of `n/a`.
+
+Any button cuts the startup frame short; `q` during it quits. `--no-splash`
+skips it. `splash::frame` in `src/splash.rs` and `splash()` in
+`deploy/lcdtop-run` draw the same thing and need to stay in step.
 
 ## Sleep
 

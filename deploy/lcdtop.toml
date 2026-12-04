@@ -7,6 +7,12 @@ usage = 1          # seconds, Usage screen
 other = 5          # seconds, Info and Network screens
 sleep_poll = 10    # seconds between backlight checks while the panel is blanked
 
+[startup]
+# Seconds the startup frame stays up while the first two samples are taken.
+# CPU percentages and network rates are differences between samples, so this
+# is what makes the first real frame show numbers instead of n/a. 0 = skip.
+splash = 0.7
+
 [paths]
 bl_power = "/sys/class/backlight/backlight_gpio/bl_power"
 console = "/dev/tty1"     # poked (ESC [ 13 ]) when a key arrives while blanked; "" = off

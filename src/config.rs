@@ -31,6 +31,34 @@ impl Action {
     fn from_name(s: &str) -> Option<Action> {
         Self::ALL.iter().find(|(n, _)| *n == s).map(|(_, a)| *a)
     }
+
+    /// The name this action goes by in the config, for the key log.
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(_, a)| *a == self).map(|(n, _)| *n).unwrap_or("?")
+    }
+}
+
+/// A key event as the key log shows it: `F13`, `C-c`, `Up`, `Space`, `k`.
+/// Deliberately close to the spelling `Key::parse` accepts, so what the log
+/// prints can be pasted straight into `[keys]` in the config.
+pub fn describe_key(ev: &KeyEvent) -> String {
+    let mut s = String::new();
+    if ev.modifiers.contains(KeyModifiers::CONTROL) {
+        s.push_str("Ctrl-");
+    }
+    if ev.modifiers.contains(KeyModifiers::ALT) {
+        s.push_str("Alt-");
+    }
+    match ev.code {
+        KeyCode::Char(' ') => s.push_str("Space"),
+        KeyCode::Char(c) => s.push(c),
+        KeyCode::F(n) => {
+            s.push('F');
+            s.push_str(&n.to_string());
+        }
+        other => s.push_str(&format!("{other:?}")),
+    }
+    s
 }
 
 /// A key as it may be written in the config: `F1`, `Left`, `Enter`, `q`, `Ctrl-c`.
@@ -88,6 +116,9 @@ pub struct Config {
     pub refresh_usage: Duration,
     pub refresh_other: Duration,
     pub sleep_poll: Duration,
+    /// How long the startup frame stays up while the first two samples are
+    /// taken. Zero skips it.
+    pub splash: Duration,
     pub bl_power_path: String,
     /// Console tty to poke (`ESC [ 13 ]`) when a key arrives while blanked, so
     /// keys typed over ssh wake the panel like the hat buttons do. Empty = off.
@@ -102,6 +133,7 @@ impl Default for Config {
             refresh_usage: Duration::from_secs(1),
             refresh_other: Duration::from_secs(5),
             sleep_poll: Duration::from_secs(10),
+            splash: Duration::from_millis(700),
             bl_power_path: crate::sys::BL_POWER_PATH.to_string(),
             console_path: crate::sys::CONSOLE_PATH.to_string(),
             keys: vec![
@@ -175,6 +207,10 @@ impl Config {
                 ("refresh", "usage") => set_secs(&mut cfg.refresh_usage, v, &mut warnings, n),
                 ("refresh", "other") => set_secs(&mut cfg.refresh_other, v, &mut warnings, n),
                 ("refresh", "sleep_poll") => set_secs(&mut cfg.sleep_poll, v, &mut warnings, n),
+                ("startup", "splash") => match v.parse::<f64>() {
+                    Ok(s) if s >= 0.0 => cfg.splash = Duration::from_secs_f64(s),
+                    _ => warnings.push(format!("line {}: expected seconds >= 0", n + 1)),
+                },
                 ("paths", "bl_power") => match parse_string(v) {
                     Some(s) => cfg.bl_power_path = s,
                     None => warnings.push(format!("line {}: expected a quoted string", n + 1)),
@@ -280,6 +316,8 @@ other = 7.5   # trailing comment
 prev = ["F1", "Left"]
 next = ["F2"]
 quit = ["Ctrl-c", "q"]
+[startup]
+splash = 0
 [paths]
 bl_power = "/tmp/bl"
 console = ""
@@ -289,6 +327,7 @@ console = ""
         assert_eq!(c.refresh_usage, Duration::from_secs(2));
         assert_eq!(c.refresh_other, Duration::from_secs_f64(7.5));
         assert_eq!(c.sleep_poll, Duration::from_secs(10));
+        assert_eq!(c.splash, Duration::ZERO);
         assert_eq!(c.bl_power_path, "/tmp/bl");
         assert_eq!(c.console_path, "");
         assert_eq!(c.keys.len(), 5);

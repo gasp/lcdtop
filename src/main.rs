@@ -6,7 +6,10 @@ mod config;
 mod fmt;
 mod parse;
 mod screens;
+mod splash;
 mod sys;
+mod theme;
+mod ui;
 
 use app::{App, Outcome};
 use config::Config;
@@ -14,6 +17,7 @@ use crossterm::event::{self, Event, KeyEventKind};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
+use ratatui::text::Line;
 use ratatui::Terminal;
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -21,6 +25,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const BLANKED: u8 = 4;
+/// Steps the startup bar takes; also how often a key can interrupt it.
+const SPLASH_FRAMES: u32 = 12;
 const USAGE: &str = "\
 lcdtop {version}
 System status display for the 1.44\" LCD hat.
@@ -34,6 +40,7 @@ OPTIONS:
   --config PATH     Config file (default: ~/.lcdtop.toml)
   --bl-power PATH   Backlight power file to follow for sleep
   --console PATH    Console tty to unblank on a key press (empty to disable)
+  --no-splash       Skip the startup frame and show the first frame at once
   -h, --help        This help
   -V, --version     Version
 ";
@@ -45,10 +52,19 @@ struct Args {
     config: Option<String>,
     bl_power: Option<String>,
     console: Option<String>,
+    no_splash: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut a = Args { size: None, once: false, screen: 0, config: None, bl_power: None, console: None };
+    let mut a = Args {
+        size: None,
+        once: false,
+        screen: 0,
+        config: None,
+        bl_power: None,
+        console: None,
+        no_splash: false,
+    };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
@@ -74,6 +90,7 @@ fn parse_args() -> Result<Args, String> {
             "--config" => a.config = Some(value("--config")?),
             "--bl-power" => a.bl_power = Some(value("--bl-power")?),
             "--console" => a.console = Some(value("--console")?),
+            "--no-splash" => a.no_splash = true,
             "-h" | "--help" => {
                 print!("{}", USAGE.replace("{version}", env!("CARGO_PKG_VERSION")));
                 std::process::exit(0);
@@ -109,6 +126,9 @@ fn main() -> ExitCode {
     if let Some(p) = &args.console {
         cfg.console_path = p.clone();
     }
+    if args.no_splash {
+        cfg.splash = Duration::ZERO;
+    }
 
     if args.once {
         return once(args, cfg);
@@ -130,7 +150,7 @@ fn once(args: Args, cfg: Config) -> ExitCode {
     std::thread::sleep(Duration::from_millis(300));
     app.refresh(Instant::now());
     let mut out = io::stdout().lock();
-    for line in app.render(w as usize, h as usize) {
+    for line in app.render_text(w as usize, h as usize) {
         let _ = writeln!(out, "{line}");
     }
     ExitCode::SUCCESS
@@ -201,6 +221,16 @@ impl Drop for TerminalGuard {
     }
 }
 
+/// The panel-sized sub-rectangle of the terminal.
+fn panel_area(full: Rect, size: Option<(u16, u16)>) -> Rect {
+    match size {
+        Some((w, h)) => Rect::new(0, 0, w, h).intersection(full),
+        None => full,
+    }
+}
+
+type Term = Terminal<CrosstermBackend<io::Stdout>>;
+
 fn run(args: Args, cfg: Config) -> io::Result<()> {
     install_signal_handlers();
     crossterm::terminal::enable_raw_mode()?;
@@ -217,27 +247,21 @@ fn run(args: Args, cfg: Config) -> io::Result<()> {
     )?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
-    let mut app = App::new(cfg, args.screen);
-    let bl_path = app.cfg.bl_power_path.clone();
-    let console_path = app.cfg.console_path.clone();
-    let blanked = || sys::backlight_power(&bl_path) == Some(BLANKED);
-    // A key while blanked only wakes the panel. Hat buttons already unblanked
-    // the console themselves; keys from ssh need the poke to do the same.
-    let wake_panel = || sys::poke_console(&console_path);
-
-    let draw = |app: &mut App, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>| -> io::Result<()> {
+    let size = args.size;
+    let paint = move |terminal: &mut Term,
+                      build: &mut dyn FnMut(usize, usize) -> Vec<Line<'static>>|
+          -> io::Result<()> {
         terminal.draw(|frame| {
             let full = frame.area();
-            let area = match args.size {
-                Some((w, h)) => Rect::new(0, 0, w, h).intersection(full),
-                None => full,
-            };
-            let lines = app.render(area.width as usize, area.height as usize);
+            let area = panel_area(full, size);
+            let lines = build(area.width as usize, area.height as usize);
             let buf = frame.buffer_mut();
             for (y, line) in lines.iter().enumerate() {
-                buf.set_string(area.x, area.y + y as u16, line, Style::default());
+                if (y as u16) < area.height {
+                    buf.set_line(area.x, area.y + y as u16, line, area.width);
+                }
             }
-            if let Some((w, h)) = args.size {
+            if let Some((w, h)) = size {
                 // Mark the panel edge when previewing in a bigger terminal.
                 if w < full.width {
                     for y in 0..h.min(full.height) {
@@ -256,16 +280,31 @@ fn run(args: Args, cfg: Config) -> io::Result<()> {
         Ok(())
     };
 
-    let mut now = Instant::now();
+    let mut app = App::new(cfg, args.screen);
+    let bl_path = app.cfg.bl_power_path.clone();
+    let console_path = app.cfg.console_path.clone();
+    let splash_for = app.cfg.splash;
+    let blanked = || sys::backlight_power(&bl_path) == Some(BLANKED);
+    // A key while blanked only wakes the panel. Hat buttons already unblanked
+    // the console themselves; keys from ssh need the poke to do the same.
+    let wake_panel = || sys::poke_console(&console_path);
+
+    let draw = |app: &mut App, terminal: &mut Term| -> io::Result<()> {
+        paint(terminal, &mut |w, h| app.render(w, h))
+    };
+
     if blanked() {
         app.sleep();
     } else {
-        app.refresh(now);
+        // Something on the panel before the first sample, then the sample.
+        if !warm_up(&mut app, &mut terminal, &paint, splash_for)? {
+            return Ok(());
+        }
         draw(&mut app, &mut terminal)?;
     }
 
     loop {
-        now = Instant::now();
+        let mut now = Instant::now();
         if app.asleep {
             // Panel is blanked: no timers, no sampling. Wait for a key (which
             // also unblanks the console) or poll the backlight slowly in case
@@ -278,19 +317,20 @@ fn run(args: Args, cfg: Config) -> io::Result<()> {
                             return Ok(());
                         }
                         if blanked() {
-                            // This is the wake key: it only wakes.
+                            // This is the wake key: it only wakes. Still log
+                            // it, so the key log shows which button woke the
+                            // panel rather than swallowing it silently.
                             wake_panel();
                             wait_unblank(&blanked);
                             app.wake(Instant::now());
+                            app.note_key(&k);
                             draw(&mut app, &mut terminal)?;
                         } else {
                             // The panel is already on (woken by something
                             // else, or by an earlier key): a real action.
                             app.wake(Instant::now());
-                            if let Some(action) = app.cfg.action_for(&k) {
-                                if app.handle(action, Instant::now()) == Outcome::Quit {
-                                    return Ok(());
-                                }
+                            if app.on_key(&k, Instant::now()) == Outcome::Quit {
+                                return Ok(());
                             }
                             draw(&mut app, &mut terminal)?;
                         }
@@ -328,18 +368,52 @@ fn run(args: Args, cfg: Config) -> io::Result<()> {
                     wake_panel();
                     wait_unblank(&blanked);
                     app.wake(Instant::now());
+                    app.note_key(&k);
                     draw(&mut app, &mut terminal)?;
                     continue;
                 }
-                if let Some(action) = app.cfg.action_for(&k) {
-                    match app.handle(action, Instant::now()) {
-                        Outcome::Quit => return Ok(()),
-                        Outcome::Redraw => draw(&mut app, &mut terminal)?,
-                    }
+                match app.on_key(&k, Instant::now()) {
+                    Outcome::Quit => return Ok(()),
+                    Outcome::Redraw => draw(&mut app, &mut terminal)?,
                 }
             }
             Event::Resize(_, _) => draw(&mut app, &mut terminal)?,
             _ => {}
         }
     }
+}
+
+/// Show the startup frame while the first two samples are taken. CPU
+/// percentages and network rates are differences between samples, so without
+/// this the first real frame would be a screen full of `n/a`.
+///
+/// Returns false if the user quit during it. Any other key cuts it short.
+fn warm_up(
+    app: &mut App,
+    terminal: &mut Term,
+    paint: &impl Fn(&mut Term, &mut dyn FnMut(usize, usize) -> Vec<Line<'static>>) -> io::Result<()>,
+    total: Duration,
+) -> io::Result<bool> {
+    paint(terminal, &mut |w, h| splash::frame(w, h, 0.0))?;
+    app.refresh(Instant::now());
+    if !total.is_zero() {
+        let step = total / SPLASH_FRAMES;
+        for i in 1..=SPLASH_FRAMES {
+            let frac = i as f64 / SPLASH_FRAMES as f64;
+            paint(terminal, &mut |w, h| splash::frame(w, h, frac))?;
+            if event::poll(step)? {
+                if let Event::Key(k) = event::read()? {
+                    if k.kind == KeyEventKind::Press {
+                        if app.cfg.action_for(&k) == Some(config::Action::Quit) {
+                            return Ok(false);
+                        }
+                        app.note_key(&k);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    app.refresh(Instant::now());
+    Ok(true)
 }
