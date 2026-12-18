@@ -1,4 +1,4 @@
-//! The three screens. Each one samples its own data and builds styled lines;
+//! The four screens. Each one samples its own data and builds styled lines;
 //! the app frames them with the top bar and the bottom menu.
 
 use crate::config::Action;
@@ -8,6 +8,7 @@ use std::time::Instant;
 
 pub mod info;
 pub mod network;
+pub mod system;
 pub mod usage;
 
 pub trait Screen {
@@ -27,6 +28,12 @@ pub trait Screen {
     /// the key log on the Info screen: the hat buttons arrive as ordinary
     /// keyboard keys, so this is how you find out what one of them sends.
     fn note_key(&mut self, _key: &KeyEvent, _action: Option<Action>) {}
+    /// First refusal on an action; true = consumed, the app does nothing
+    /// more with it. Lets a screen with a list or a dialog take the joystick
+    /// for itself. Quit is never offered.
+    fn capture(&mut self, _action: Action, _now: Instant) -> bool {
+        false
+    }
     /// KEY3.
     fn toggle(&mut self) {}
     /// Joystick UP/DOWN.

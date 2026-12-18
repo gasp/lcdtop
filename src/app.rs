@@ -3,7 +3,7 @@
 //! current entry is highlighted.
 
 use crate::config::{Action, Config};
-use crate::screens::{info::Info, network::Network, usage::Usage, Screen};
+use crate::screens::{info::Info, network::Network, system::System, usage::Usage, Screen};
 use crate::{fmt, sys, theme, ui};
 use crossterm::event::KeyEvent;
 use ratatui::style::Style;
@@ -27,12 +27,22 @@ pub struct App {
 
 impl App {
     pub fn new(cfg: Config, start: usize) -> App {
-        let screens: Vec<Box<dyn Screen>> =
-            vec![Box::new(Info::default()), Box::new(Network::default()), Box::new(Usage::default())];
+        let screens: Vec<Box<dyn Screen>> = vec![
+            Box::new(Info::default()),
+            Box::new(Network::default()),
+            Box::new(Usage::default()),
+            Box::new(System::new(cfg.bl_power_path.clone())),
+        ];
         let current = start.min(screens.len() - 1);
-        let host = sys::hostname().unwrap_or_else(|| "pi".to_string());
-        let mut app =
-            App { cfg, screens, current, asleep: false, host, last_refresh: None };
+        let host = sys::lan_name().unwrap_or_else(|| "pi".to_string());
+        let mut app = App {
+            cfg,
+            screens,
+            current,
+            asleep: false,
+            host,
+            last_refresh: None,
+        };
         app.screens[current].enter();
         app
     }
@@ -100,6 +110,9 @@ impl App {
 
     pub fn handle(&mut self, action: Action, now: Instant) -> Outcome {
         let n = self.screens.len();
+        if action != Action::Quit && self.screens[self.current].capture(action, now) {
+            return Outcome::Redraw;
+        }
         match action {
             Action::Quit => return Outcome::Quit,
             Action::Prev => self.switch((self.current + n - 1) % n, now),
@@ -108,22 +121,21 @@ impl App {
             Action::Toggle => self.screens[self.current].toggle(),
             Action::Up => self.screens[self.current].scroll(-1),
             Action::Down => self.screens[self.current].scroll(1),
+            Action::Wake => {}
         }
         Outcome::Redraw
     }
 
-    /// `lcdtop  host                  12:34:56`
+    /// `pibox.local               12:34:56`: the name to reach the box by,
+    /// and the clock.
     fn top_bar(&self, width: usize) -> Line<'static> {
         let clock = fmt::now_local();
         let clock = clock[clock.len().saturating_sub(8)..].to_string();
-        let name = env!("CARGO_PKG_NAME").to_string();
-        let gap = width
-            .saturating_sub(name.chars().count() + 1 + self.host.chars().count() + clock.len() + 1);
+        let host = fmt::ascii(&self.host, width.saturating_sub(clock.len() + 1));
+        let gap = width.saturating_sub(host.chars().count() + clock.len());
         ui::fit(
             vec![
-                Span::styled(name, theme::BRAND),
-                Span::styled(" ", theme::MUTED),
-                Span::styled(fmt::ascii(&self.host, width), theme::VALUE),
+                Span::styled(host, theme::BRAND),
                 Span::styled(" ".repeat(gap), Style::default()),
                 Span::styled(clock, theme::STRONG),
             ],
@@ -132,16 +144,43 @@ impl App {
         )
     }
 
-    /// ` info  net  usage        k3 by cpu`, the current entry highlighted.
+    /// ` info net usage sys    k3 by cpu`, the current entry highlighted. The
+    /// names share single spaces and the highlight takes the spaces on both
+    /// sides of the current one: four screens and the widest hint fit in 32
+    /// columns that way, with the double spacing they would not.
     fn menu(&self, width: usize) -> Line<'static> {
-        let mut spans: Vec<Span<'static>> = Vec::with_capacity(self.screens.len() * 2 + 2);
+        let mut spans: Vec<Span<'static>> = Vec::with_capacity(self.screens.len() * 2 + 3);
         let mut used = 0usize;
+        let n = self.screens.len();
         for (i, s) in self.screens.iter().enumerate() {
-            let label = format!(" {} ", s.name());
-            used += label.chars().count();
-            let style = if i == self.current { theme::MENU_ON } else { theme::MENU_OFF };
-            spans.push(Span::styled(label, style));
+            let on = i == self.current;
+            // The leading space, highlighted if either neighbour is current.
+            let lead_on = on || (i > 0 && i - 1 == self.current);
+            spans.push(Span::styled(
+                " ",
+                if lead_on {
+                    theme::MENU_ON
+                } else {
+                    theme::MENU_OFF
+                },
+            ));
+            let name = s.name().to_string();
+            used += 1 + name.chars().count();
+            spans.push(Span::styled(
+                name,
+                if on { theme::MENU_ON } else { theme::MENU_OFF },
+            ));
         }
+        let tail_on = self.current == n - 1;
+        spans.push(Span::styled(
+            " ",
+            if tail_on {
+                theme::MENU_ON
+            } else {
+                theme::MENU_OFF
+            },
+        ));
+        used += 1;
         let hint = match self.screens[self.current].toggle_hint() {
             Some(h) => format!("k3 {} ", h),
             None => String::new(),
@@ -176,7 +215,8 @@ impl App {
         lines
     }
 
-    /// The same frame as plain text, for `--once` and the tests.
+    /// The same frame as plain text, for the tests.
+    #[cfg(test)]
     pub fn render_text(&mut self, width: usize, height: usize) -> Vec<String> {
         self.render(width, height).iter().map(ui::to_text).collect()
     }
@@ -193,12 +233,17 @@ mod tests {
         app.refresh(now);
         let lines = app.render_text(32, 21);
         assert_eq!(lines.len(), 21);
-        assert!(lines[0].starts_with("lcdtop"));
-        assert!(lines.iter().all(|l| l.chars().count() == 32 && l.is_ascii()), "{lines:#?}");
-        assert!(lines[20].starts_with(" info  net  usage"));
+        assert!(lines[0].starts_with("pibox.local "), "{:?}", lines[0]);
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.chars().count() == 32 && l.is_ascii()),
+            "{lines:#?}"
+        );
+        assert!(lines[20].starts_with(" info net usage sys"));
 
         assert_eq!(app.handle(Action::Prev, now), Outcome::Redraw);
-        assert!(app.render_text(32, 21)[20].contains("usage"));
+        assert!(app.render_text(32, 21)[20].trim_end().ends_with("sys"));
         app.handle(Action::Next, now);
         app.handle(Action::Next, now);
         assert!(app.render_text(32, 21)[20].contains("k3 rates"));
@@ -210,9 +255,12 @@ mod tests {
         let mut app = App::new(Config::default(), 2);
         app.refresh(Instant::now());
         let menu = app.menu(32);
-        let on: Vec<&str> =
-            menu.iter().filter(|s| s.style == theme::MENU_ON).map(|s| s.content.as_ref()).collect();
-        assert_eq!(on, vec![" usage "]);
+        let on: String = menu
+            .iter()
+            .filter(|s| s.style == theme::MENU_ON)
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert_eq!(on, " usage ");
     }
 
     #[test]
@@ -222,7 +270,10 @@ mod tests {
         for (w, h) in [(0, 0), (1, 1), (5, 2), (32, 1), (32, 3), (80, 50), (10, 21)] {
             let lines = app.render_text(w, h);
             assert!(lines.len() <= h);
-            assert!(lines.iter().all(|l| l.chars().count() == w), "{w}x{h}: {lines:#?}");
+            assert!(
+                lines.iter().all(|l| l.chars().count() == w),
+                "{w}x{h}: {lines:#?}"
+            );
         }
     }
 

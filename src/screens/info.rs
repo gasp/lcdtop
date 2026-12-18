@@ -1,4 +1,5 @@
-//! Screen 1: identity and health, plus a key log.
+//! Screen 1: health, plus a key log. What the box is (host, model, OS...)
+//! lives at the top of the sys screen.
 //!
 //! The hat buttons reach the app as ordinary keyboard keys (`gpio-key`
 //! overlays), so when a button does nothing the question is always the same:
@@ -26,11 +27,6 @@ struct KeyHit {
 }
 
 pub struct Info {
-    host: Option<String>,
-    model: Option<String>,
-    os: Option<String>,
-    kernel: Option<String>,
-    uptime: Option<f64>,
     load: Option<(f64, f64, f64)>,
     cores: usize,
     temp_mc: Option<i64>,
@@ -46,11 +42,6 @@ pub struct Info {
 impl Default for Info {
     fn default() -> Self {
         Info {
-            host: None,
-            model: None,
-            os: None,
-            kernel: None,
-            uptime: None,
             load: None,
             cores: 0,
             temp_mc: None,
@@ -64,14 +55,14 @@ impl Default for Info {
     }
 }
 
-fn or_na(v: &Option<String>) -> &str {
-    v.as_deref().unwrap_or("n/a")
-}
-
 impl Info {
     fn key_lines(&self, width: usize, rows: usize) -> Vec<Line<'static>> {
         let mut l = Vec::with_capacity(rows + 1);
-        l.push(ui::section("keys", &format!("{} pressed", self.pressed), width));
+        l.push(ui::section(
+            "keys",
+            &format!("{} pressed", self.pressed),
+            width,
+        ));
         if rows == 0 {
             return l;
         }
@@ -87,7 +78,11 @@ impl Info {
                 Some(a) => (a.to_string(), theme::OK),
                 None => ("unbound".to_string(), theme::WARN),
             };
-            let count = if hit.count > 1 { format!("x{}", hit.count) } else { String::new() };
+            let count = if hit.count > 1 {
+                format!("x{}", hit.count)
+            } else {
+                String::new()
+            };
             l.push(ui::fit(
                 vec![
                     Span::styled(
@@ -123,7 +118,14 @@ impl Screen for Info {
                 top.count = top.count.saturating_add(1);
             }
             _ => {
-                self.keys.insert(0, KeyHit { desc, action, count: 1 });
+                self.keys.insert(
+                    0,
+                    KeyHit {
+                        desc,
+                        action,
+                        count: 1,
+                    },
+                );
                 self.keys.truncate(LOG_LEN);
             }
         }
@@ -135,15 +137,9 @@ impl Screen for Info {
     }
 
     fn refresh(&mut self, _now: Instant) {
-        if self.host.is_none() {
-            // Static for the life of the process; read once.
-            self.host = sys::hostname();
-            self.model = sys::model();
-            self.os = sys::os_name();
-            self.kernel = sys::kernel();
+        if self.cores == 0 {
             self.cores = sys::cpu_count();
         }
-        self.uptime = sys::uptime_secs();
         self.load = sys::loadavg();
         self.temp_mc = sys::cpu_temp_millic();
         self.undervolt = sys::undervoltage_now();
@@ -159,38 +155,38 @@ impl Screen for Info {
         let label_w = 7.min(w);
         let mut l: Vec<Line<'static>> = Vec::with_capacity(20);
 
-        l.push(ui::section("system", concat!("v", env!("CARGO_PKG_VERSION")), w));
-        l.push(ui::kv("host", label_w, or_na(&self.host), theme::STRONG, w));
-        l.push(ui::kv("model", label_w, or_na(&self.model), theme::VALUE, w));
-        l.push(ui::kv("os", label_w, or_na(&self.os), theme::VALUE, w));
-        l.push(ui::kv("kernel", label_w, or_na(&self.kernel), theme::VALUE, w));
-        let date = fmt::now_local();
-        l.push(ui::kv("date", label_w, &date[..date.len().min(10)], theme::VALUE, w));
-        l.push(ui::kv(
-            "up",
-            label_w,
-            &match self.uptime {
-                Some(s) => fmt::uptime(s as u64),
-                None => "n/a".into(),
-            },
-            theme::VALUE,
-            w,
-        ));
-
         l.push(ui::section("health", "", w));
         match self.temp_mc {
             Some(mc) => {
                 let c = mc as f64 / 1000.0;
                 let f = c / TEMP_MAX;
-                l.push(ui::meter("temp ", Some(f), &format!("{:>5.1}C", c), theme::ramp_fg(f), w));
+                l.push(ui::meter(
+                    "temp ",
+                    Some(f),
+                    &format!("{:>5.1}C", c),
+                    theme::ramp_fg(f),
+                    w,
+                ));
             }
             None => l.push(ui::meter("temp ", None, "  n/a", theme::MUTED, w)),
         }
         match self.load {
             Some((a, b, c)) => {
                 let f = a / self.cores.max(1) as f64;
-                l.push(ui::meter("load ", Some(f), &format!("{:>5.2}", a), theme::ramp_fg(f), w));
-                l.push(ui::kv("", 5, &format!("{:.2} 5m  {:.2} 15m", b, c), theme::MUTED, w));
+                l.push(ui::meter(
+                    "load ",
+                    Some(f),
+                    &format!("{:>5.2}", a),
+                    theme::ramp_fg(f),
+                    w,
+                ));
+                l.push(ui::kv(
+                    "",
+                    5,
+                    &format!("{:.2} 5m  {:.2} 15m", b, c),
+                    theme::MUTED,
+                    w,
+                ));
             }
             None => l.push(ui::meter("load ", None, "  n/a", theme::MUTED, w)),
         }
@@ -242,8 +238,16 @@ mod tests {
         let t = text(&mut info);
         assert!(t.iter().any(|l| l.contains("3 pressed")), "{t:#?}");
         // newest first: the unbound key, then the two F13 presses collapsed
-        assert!(t.iter().any(|l| l.starts_with('z') && l.contains("unbound")), "{t:#?}");
-        assert!(t.iter().any(|l| l.starts_with("F13") && l.contains("next") && l.ends_with("x2")), "{t:#?}");
+        assert!(
+            t.iter()
+                .any(|l| l.starts_with('z') && l.contains("unbound")),
+            "{t:#?}"
+        );
+        assert!(
+            t.iter()
+                .any(|l| l.starts_with("F13") && l.contains("next") && l.ends_with("x2")),
+            "{t:#?}"
+        );
 
         info.toggle();
         let t = text(&mut info);

@@ -36,7 +36,9 @@ USAGE: lcdtop [OPTIONS]
 OPTIONS:
   --size WxH        Fixed grid (e.g. 32x21) drawn in the terminal's top-left
   --once            Print one frame as plain text and exit
-  --screen N        Start on screen N (1=Info, 2=Network, 3=Usage)
+  --html            With --once: the frame as an HTML <pre>, in the console's colours
+  --keys CHARS      With --once: press these keys first (h j k l t r w, as from ssh)
+  --screen N        Start on screen N (1=Info, 2=Network, 3=Usage, 4=System)
   --config PATH     Config file (default: ~/.lcdtop.toml)
   --bl-power PATH   Backlight power file to follow for sleep
   --console PATH    Console tty to unblank on a key press (empty to disable)
@@ -48,6 +50,8 @@ OPTIONS:
 struct Args {
     size: Option<(u16, u16)>,
     once: bool,
+    html: bool,
+    keys: String,
     screen: usize,
     config: Option<String>,
     bl_power: Option<String>,
@@ -59,6 +63,8 @@ fn parse_args() -> Result<Args, String> {
     let mut a = Args {
         size: None,
         once: false,
+        html: false,
+        keys: String::new(),
         screen: 0,
         config: None,
         bl_power: None,
@@ -80,10 +86,14 @@ fn parse_args() -> Result<Args, String> {
                 a.size = Some((w, h));
             }
             "--once" => a.once = true,
+            "--html" => a.html = true,
+            "--keys" => a.keys = value("--keys")?,
             "--screen" => {
-                let n: usize = value("--screen")?.parse().map_err(|_| "bad screen number")?;
-                if !(1..=3).contains(&n) {
-                    return Err("--screen must be 1, 2 or 3".into());
+                let n: usize = value("--screen")?
+                    .parse()
+                    .map_err(|_| "bad screen number")?;
+                if !(1..=4).contains(&n) {
+                    return Err("--screen must be 1, 2, 3 or 4".into());
                 }
                 a.screen = n - 1;
             }
@@ -142,16 +152,32 @@ fn main() -> ExitCode {
     }
 }
 
-/// One frame as plain text: sample twice so rates and CPU percentages are real.
+/// One frame as plain text or HTML: sample twice so rates and CPU
+/// percentages are real. `--keys` presses keys first, to reach a scrolled
+/// list or an open dialog. They act for real: a confirmed sys action runs.
 fn once(args: Args, cfg: Config) -> ExitCode {
     let (w, h) = args.size.unwrap_or((32, 21));
     let mut app = App::new(cfg, args.screen);
     app.refresh(Instant::now());
     std::thread::sleep(Duration::from_millis(300));
     app.refresh(Instant::now());
+    for c in args.keys.chars() {
+        let key = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char(c),
+            crossterm::event::KeyModifiers::NONE,
+        );
+        if app.on_key(&key, Instant::now()) == Outcome::Quit {
+            return ExitCode::SUCCESS;
+        }
+    }
+    let lines = app.render(w as usize, h as usize);
     let mut out = io::stdout().lock();
-    for line in app.render_text(w as usize, h as usize) {
-        let _ = writeln!(out, "{line}");
+    if args.html {
+        let _ = writeln!(out, "{}", ui::to_html(&lines));
+    } else {
+        for line in &lines {
+            let _ = writeln!(out, "{}", ui::to_text(line));
+        }
     }
     ExitCode::SUCCESS
 }
@@ -170,7 +196,11 @@ fn restore_from_signal(sig: libc::c_int) {
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, t);
         }
         let seq = b"\x1b[0m\x1b[?25h\x1b[?1049l\r\n";
-        libc::write(libc::STDOUT_FILENO, seq.as_ptr() as *const libc::c_void, seq.len());
+        libc::write(
+            libc::STDOUT_FILENO,
+            seq.as_ptr() as *const libc::c_void,
+            seq.len(),
+        );
         libc::_exit(128 + sig);
     }
 }
@@ -286,14 +316,25 @@ fn run(args: Args, cfg: Config) -> io::Result<()> {
     let splash_for = app.cfg.splash;
     let blanked = || sys::backlight_power(&bl_path) == Some(BLANKED);
     // A key while blanked only wakes the panel. Hat buttons already unblanked
-    // the console themselves; keys from ssh need the poke to do the same.
-    let wake_panel = || sys::poke_console(&console_path);
+    // the console themselves; keys from ssh need the poke to do the same. The
+    // sys screen's "screen off" writes bl_power directly, without the console
+    // knowing, so no poke undoes it: switch the backlight back on as well.
+    // Harmless after an idle blank, which the poke has just undone anyway.
+    let wake_panel = || {
+        sys::poke_console(&console_path);
+        let _ = sys::set_backlight_power(&bl_path, 0);
+    };
 
     let draw = |app: &mut App, terminal: &mut Term| -> io::Result<()> {
         paint(terminal, &mut |w, h| app.render(w, h))
     };
 
-    if blanked() {
+    // Start awake, whatever state the backlight was left in: after a reboot
+    // the screen is on even if the backlight driver kept the GPIO low, and a
+    // restart of the app (crash, update) never leaves a dark panel behind.
+    // Only a backlight lcdtop may not write can still read as blanked here.
+    wake_panel();
+    if blanked() && !wait_unblank(&blanked) {
         app.sleep();
     } else {
         // Something on the panel before the first sample, then the sample.

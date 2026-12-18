@@ -10,7 +10,7 @@ SESSION=lcd
 WIN=0
 TTY=/dev/tty1
 BL=/sys/class/backlight/backlight_gpio/bl_power
-SCREENS="info net usage"          # menu order in lcdtop
+SCREENS="info net usage sys"      # menu order in lcdtop
 
 usage() {
     cat <<'EOF'
@@ -19,9 +19,9 @@ usage: lcdctl <command>
   status            service, backlight, current screen
   show              print what the panel shows (text dump)
   on | wake         light the panel up
-  off | sleep       blank the panel now (sudo); any button wakes it
+  off | sleep       blank the panel now; any button wakes it
   timeout <min>     blank after <min> minutes idle (0 = never)
-  screen <name|n>   go to info|net|usage (or 1|2|3)
+  screen <name|n>   go to info|net|usage|sys (or 1-4)
   next | prev       next / previous screen      (KEY1 / joystick left-right)
   toggle            screen action: keys / rates-totals / cpu-mem sort (KEY3)
   up | down         scroll                      (joystick up/down)
@@ -68,6 +68,9 @@ wake() {
     # that one needs the TIOCLINUX poke, which wants root from outside tty1.
     printf '\033[13]' > "$TTY" || die "cannot write $TTY"
     sleep 0.3
+    # Blanked through bl_power (lcdtop's "screen off", `lcdctl off`): the
+    # console never knew, so switch the backlight itself back on.
+    is_on || { [ -w "$BL" ] && echo 0 > "$BL"; }
     is_on || sudo -n sh -c "setterm --term linux --blank poke < $TTY > $TTY"
     # The backlight is back on, but lcdtop need not have noticed: while blanked
     # it blocks on stdin and only re-reads bl_power every refresh.sleep_poll
@@ -75,21 +78,25 @@ wake() {
     # that *started* blanked never drew at all -- it skips the startup frame
     # and sleeps -- so the window buffer `dump` reads still holds lcdtop-run's
     # loading screen, which has no menu to read the current screen off. A key
-    # breaks the wait at once; `r` is only a refresh, harmless when awake.
-    stuff r
+    # breaks the wait at once; `w` does nothing but redraw (not `r`: on the
+    # sys screen that is the select key).
+    stuff w
     ready
 }
 
 # The menu's right-hand KEY3 hint: the last non-empty line of the panel.
 hint() { dump | grep -v '^$' | tail -n 1; }
 
-# Which screen that hint belongs to. `unknown` also covers the startup frame,
-# which is what the buffer holds after a restart.
+# Which screen that hint belongs to. sys has no hint, so its menu line ends in
+# the last menu entry, `sys`; with its dialog open the hint is `cancel`.
+# `unknown` also covers the startup frame, which is what the buffer holds
+# after a restart.
 screen_of() {
     case "$1" in
         *keys)               echo info ;;
         *rates|*totals)      echo net ;;
         *"by cpu"|*"by mem") echo usage ;;
+        *sys|*cancel)        echo sys ;;
         *)                   echo unknown ;;
     esac
 }
@@ -110,11 +117,11 @@ index_of() {
 
 goto() {
     case "$1" in
-        1|2|3) want=$(echo $SCREENS | cut -d' ' -f"$1") ;;
+        [1-4]) want=$(echo $SCREENS | cut -d' ' -f"$1") ;;
         *)     want=$1 ;;
     esac
     to=$(index_of "$want")
-    [ "$to" -gt 0 ] || die "unknown screen '$1' (info, net, usage)"
+    [ "$to" -gt 0 ] || die "unknown screen '$1' ($SCREENS)"
     wake
     cur=$(current)
     if [ "$cur" = unknown ]; then
@@ -124,7 +131,8 @@ goto() {
         cur=info
     fi
     from=$(index_of "$cur")
-    n=$(( (to - from + 3) % 3 ))
+    count=$(echo $SCREENS | wc -w)
+    n=$(( (to - from + count) % count ))
     while [ "$n" -gt 0 ]; do stuff l; n=$((n - 1)); sleep 0.1; done
     echo "$want"
 }
@@ -144,7 +152,11 @@ case "$1" in
         ;;
     show)           dump ;;
     on|wake)        wake ;;
-    off|sleep)      sudo sh -c "setterm --term linux --blank force < $TTY > $TTY" ;;
+    off|sleep)
+        # The same state lcdtop's "screen off" leaves: any button wakes it.
+        # Without the udev rule, fall back to the console's forced blank.
+        if [ -w "$BL" ]; then echo 4 > "$BL"
+        else sudo sh -c "setterm --term linux --blank force < $TTY > $TTY"; fi ;;
     timeout)
         [ -n "$2" ] || die "timeout needs minutes"
         printf '\033[9;%d]' "$2" > "$TTY" ;;

@@ -4,17 +4,10 @@ use super::{Disk, Iface};
 use std::ffi::CStr;
 use std::net::Ipv4Addr;
 
-fn cstr_to_string(buf: &[libc::c_char]) -> String {
+pub(super) fn cstr_to_string(buf: &[libc::c_char]) -> String {
     // SAFETY: the buffer is NUL-terminated by the caller's zero initialisation.
     let bytes = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_bytes();
     String::from_utf8_lossy(bytes).into_owned()
-}
-
-pub fn hostname() -> Option<String> {
-    let mut buf = [0 as libc::c_char; 256];
-    // SAFETY: buffer length is passed; leave one byte for the terminator.
-    let rc = unsafe { libc::gethostname(buf.as_mut_ptr(), buf.len() - 1) };
-    (rc == 0).then(|| cstr_to_string(&buf))
 }
 
 /// Kernel release string (`uname -r`).
@@ -38,7 +31,10 @@ pub fn disk(path: &str) -> Option<Disk> {
         let frsize = s.f_frsize as u64;
         let total = s.f_blocks as u64 * frsize;
         let free = s.f_bfree as u64 * frsize;
-        Some(Disk { total, used: total.saturating_sub(free) })
+        Some(Disk {
+            total,
+            used: total.saturating_sub(free),
+        })
     }
 }
 
@@ -66,7 +62,10 @@ pub fn ifaces() -> Vec<Iface> {
             let entry = match out.iter_mut().find(|i| i.name == name) {
                 Some(e) => e,
                 None => {
-                    out.push(Iface { name: name.clone(), ..Default::default() });
+                    out.push(Iface {
+                        name: name.clone(),
+                        ..Default::default()
+                    });
                     out.last_mut().unwrap()
                 }
             };
@@ -89,20 +88,32 @@ pub fn ifaces() -> Vec<Iface> {
 pub fn clock_ticks() -> u64 {
     // SAFETY: sysconf has no preconditions.
     let v = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    if v > 0 { v as u64 } else { 100 }
+    if v > 0 {
+        v as u64
+    } else {
+        100
+    }
 }
 
 /// Online CPUs, for scaling the load average.
 pub fn cpu_count() -> usize {
     // SAFETY: sysconf has no preconditions.
     let v = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
-    if v > 0 { v as usize } else { 1 }
+    if v > 0 {
+        v as usize
+    } else {
+        1
+    }
 }
 
 pub fn page_size() -> u64 {
     // SAFETY: sysconf has no preconditions.
     let v = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    if v > 0 { v as u64 } else { 4096 }
+    if v > 0 {
+        v as u64
+    } else {
+        4096
+    }
 }
 
 /// Unblank the Linux console at `path` (the `setterm --blank poke` sequence).
@@ -123,4 +134,11 @@ pub fn poke_console(path: &str) {
 /// `None` when the file is missing or unreadable, which callers treat as awake.
 pub fn backlight_power(path: &str) -> Option<u8> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// Write the backlight power state (`0` = on, `4` = off). Needs write access
+/// to the sysfs file, which the udev rule from `install.sh --system` grants
+/// the `video` group.
+pub fn set_backlight_power(path: &str, value: u8) -> std::io::Result<()> {
+    std::fs::write(path, format!("{value}\n"))
 }

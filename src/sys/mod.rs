@@ -4,7 +4,7 @@
 
 use std::net::Ipv4Addr;
 
-pub use crate::parse::{CpuStat, MemInfo, NetDev, ProcStat, Wireless};
+pub use crate::parse::{CpuStat, MemInfo, NetDev, NmDevice, ProcStat, UnitState, Wireless};
 
 mod common;
 pub use common::*;

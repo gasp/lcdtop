@@ -1,0 +1,41 @@
+// lcdtop: let pi run the sys screen's actions without sudo. lcdtop runs as pi
+// from lcd-console.service, outside any seat session, and polkit grants these
+// actions only to an active local session: everyone else is asked for a
+// password, which on the panel means a plain failure.
+//
+// Installed to /etc/polkit-1/rules.d/50-lcdtop.rules by
+// `sudo install.sh --system` (`make install-system`). polkitd picks it up
+// without a restart. Remove the file to revoke.
+
+// Units the sys screen may start and stop: ssh, and the HTTP servers it looks
+// for (HTTP_UNITS in src/screens/system.rs -- keep the two in step).
+var LCDTOP_UNITS = [
+    "ssh.service", "ssh.socket",
+    "nginx.service", "apache2.service", "lighttpd.service", "caddy.service", "httpd.service"
+];
+var LCDTOP_VERBS = ["start", "stop", "restart"];
+
+polkit.addRule(function (action, subject) {
+    if (subject.user != "pi") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    switch (action.id) {
+    // systemctl poweroff / reboot, also while ssh sessions are open
+    case "org.freedesktop.login1.power-off":
+    case "org.freedesktop.login1.power-off-multiple-sessions":
+    case "org.freedesktop.login1.reboot":
+    case "org.freedesktop.login1.reboot-multiple-sessions":
+    // nmcli device connect / disconnect: the network row
+    case "org.freedesktop.NetworkManager.network-control":
+        return polkit.Result.YES;
+    // systemctl start / stop / restart, for the units above only (never
+    // enable / disable: those are other actions, and stay root's)
+    case "org.freedesktop.systemd1.manage-units":
+        if (LCDTOP_UNITS.indexOf(action.lookup("unit")) >= 0 &&
+            LCDTOP_VERBS.indexOf(action.lookup("verb")) >= 0) {
+            return polkit.Result.YES;
+        }
+        break;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

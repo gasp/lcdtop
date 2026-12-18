@@ -27,4 +27,5 @@ action  = ["F3", "F15", "t"]                    # KEY3: screen-specific toggle
 refresh = ["Enter", "r"]                        # joystick press
 up      = ["Up", "k"]
 down    = ["Down", "j"]
+wake    = ["w"]                                 # no-op redraw (lcdctl uses it to wake)
 quit    = ["q", "Ctrl-c"]

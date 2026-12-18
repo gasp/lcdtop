@@ -3,3 +3,5 @@
 *.swp
 .DS_Store
 /dist/
+/shots/
+/shots-pi/

@@ -86,7 +86,9 @@ pub fn meminfo(text: &str) -> Option<MemInfo> {
     let mut m = MemInfo::default();
     let mut seen = 0;
     for line in text.lines() {
-        let Some((key, rest)) = line.split_once(':') else { continue };
+        let Some((key, rest)) = line.split_once(':') else {
+            continue;
+        };
         let kb: u64 = match rest.split_whitespace().next().and_then(|v| v.parse().ok()) {
             Some(v) => v,
             None => continue,
@@ -130,16 +132,25 @@ pub struct NetDev {
 pub fn net_dev(text: &str) -> Vec<NetDev> {
     let mut out = Vec::new();
     for line in text.lines() {
-        let Some((name, rest)) = line.split_once(':') else { continue };
+        let Some((name, rest)) = line.split_once(':') else {
+            continue;
+        };
         let name = name.trim();
         if name.is_empty() || name == "lo" {
             continue;
         }
-        let f: Vec<u64> = rest.split_whitespace().map(|v| v.parse().unwrap_or(0)).collect();
+        let f: Vec<u64> = rest
+            .split_whitespace()
+            .map(|v| v.parse().unwrap_or(0))
+            .collect();
         if f.len() < 16 {
             continue;
         }
-        out.push(NetDev { name: name.to_string(), rx_bytes: f[0], tx_bytes: f[8] });
+        out.push(NetDev {
+            name: name.to_string(),
+            rx_bytes: f[0],
+            tx_bytes: f[8],
+        });
     }
     out
 }
@@ -174,14 +185,27 @@ pub struct Wireless {
 pub fn wireless(text: &str) -> Vec<Wireless> {
     let mut out = Vec::new();
     for line in text.lines().skip(2) {
-        let Some((name, rest)) = line.split_once(':') else { continue };
+        let Some((name, rest)) = line.split_once(':') else {
+            continue;
+        };
         let f: Vec<&str> = rest.split_whitespace().collect();
         if f.len() < 3 {
             continue;
         }
-        let num = |s: &str| s.trim_end_matches('.').parse::<f64>().ok().map(|v| v as i32);
-        let (Some(link), Some(level)) = (num(f[1]), num(f[2])) else { continue };
-        out.push(Wireless { name: name.trim().to_string(), link, level });
+        let num = |s: &str| {
+            s.trim_end_matches('.')
+                .parse::<f64>()
+                .ok()
+                .map(|v| v as i32)
+        };
+        let (Some(link), Some(level)) = (num(f[1]), num(f[2])) else {
+            continue;
+        };
+        out.push(Wireless {
+            name: name.trim().to_string(),
+            link,
+            level,
+        });
     }
     out
 }
@@ -201,7 +225,9 @@ pub fn resolv_conf(text: &str) -> Vec<String> {
 pub fn os_release(text: &str) -> Option<String> {
     let mut name = None;
     for line in text.lines() {
-        let Some((k, v)) = line.split_once('=') else { continue };
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
         let v = v.trim().trim_matches('"').to_string();
         match k.trim() {
             "PRETTY_NAME" => return Some(v),
@@ -238,7 +264,12 @@ pub fn pid_stat(text: &str) -> Option<ProcStat> {
     let utime: u64 = f[11].parse().ok()?;
     let stime: u64 = f[12].parse().ok()?;
     let rss_pages: u64 = f[21].parse().ok()?;
-    Some(ProcStat { pid, comm, ticks: utime + stime, rss_pages })
+    Some(ProcStat {
+        pid,
+        comm,
+        ticks: utime + stime,
+        rss_pages,
+    })
 }
 
 /// `/sys/class/thermal/thermal_zone0/temp` -> millidegrees C.
@@ -249,7 +280,10 @@ pub fn temp_millic(text: &str) -> Option<i64> {
 /// `get_throttled` -> raw bits (`0x50000`).
 pub fn throttled(text: &str) -> Option<u32> {
     let t = text.trim();
-    let hex = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
+    let hex = t
+        .strip_prefix("0x")
+        .or_else(|| t.strip_prefix("0X"))
+        .unwrap_or(t);
     u32::from_str_radix(hex, 16).ok()
 }
 
@@ -258,11 +292,97 @@ pub fn throttled(text: &str) -> Option<u32> {
 pub fn describe_throttled(bits: u32) -> String {
     const NAMES: [&str; 4] = ["uv", "cap", "thr", "tmp"];
     let flags = |shift: u32| -> String {
-        let v: Vec<&str> =
-            (0..4).filter(|i| bits & (1 << (i + shift)) != 0).map(|i| NAMES[i as usize]).collect();
-        if v.is_empty() { "-".to_string() } else { v.join(",") }
+        let v: Vec<&str> = (0..4)
+            .filter(|i| bits & (1 << (i + shift)) != 0)
+            .map(|i| NAMES[i as usize])
+            .collect();
+        if v.is_empty() {
+            "-".to_string()
+        } else {
+            v.join(",")
+        }
     };
     format!("now:{} past:{}", flags(0), flags(16))
+}
+
+/// A NetworkManager device from `nmcli -t -f DEVICE,TYPE,STATE device`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NmDevice {
+    pub name: String,
+    /// `ethernet`, `wifi`, `loopback`, `wifi-p2p`...
+    pub kind: String,
+    /// `connected`, `disconnected`, `unavailable` (no cable), `unmanaged`...
+    pub state: String,
+}
+
+impl NmDevice {
+    pub fn connected(&self) -> bool {
+        self.state.starts_with("connected")
+    }
+}
+
+/// Split one `nmcli -t` line on its unescaped colons (`\:` is a literal one).
+fn nmcli_fields(line: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                if let Some(n) = chars.next() {
+                    out.last_mut().expect("never empty").push(n);
+                }
+            }
+            ':' => out.push(String::new()),
+            c => out.last_mut().expect("never empty").push(c),
+        }
+    }
+    out
+}
+
+pub fn nmcli_devices(text: &str) -> Vec<NmDevice> {
+    text.lines()
+        .filter_map(|l| {
+            let f = nmcli_fields(l);
+            (f.len() >= 3).then(|| NmDevice {
+                name: f[0].clone(),
+                kind: f[1].clone(),
+                state: f[2].clone(),
+            })
+        })
+        .collect()
+}
+
+/// One unit from `systemctl show -p Id,LoadState,ActiveState`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnitState {
+    pub id: String,
+    /// The unit file exists (LoadState=loaded).
+    pub loaded: bool,
+    /// Running, or on its way there.
+    pub active: bool,
+}
+
+/// `systemctl show` output for several units: one block of `Key=value` lines
+/// per unit, in the order asked, separated by blank lines. A unit that does
+/// not exist still gets a block (LoadState=not-found).
+pub fn systemctl_show(text: &str) -> Vec<UnitState> {
+    text.split("\n\n")
+        .filter(|b| !b.trim().is_empty())
+        .map(|block| {
+            let mut u = UnitState::default();
+            for line in block.lines() {
+                match line.split_once('=') {
+                    Some(("Id", v)) => u.id = v.to_string(),
+                    Some(("LoadState", v)) => u.loaded = v == "loaded",
+                    Some(("ActiveState", v)) => {
+                        u.active = matches!(v, "active" | "reloading" | "activating")
+                    }
+                    _ => {}
+                }
+            }
+            u
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -282,7 +402,10 @@ mod tests {
         assert_eq!(s.total.busy, 12325 + 15 + 8849 + 0 + 69 + 0);
         assert_eq!(s.total.idle, 3431208 + 937);
         assert_eq!(s.cores[0].busy, 3159 + 15 + 1630 + 14);
-        let later = CpuTimes { busy: s.total.busy + 50, idle: s.total.idle + 50 };
+        let later = CpuTimes {
+            busy: s.total.busy + 50,
+            idle: s.total.idle + 50,
+        };
         assert!((later.usage_since(&s.total).unwrap() - 0.5).abs() < 1e-9);
         assert_eq!(s.total.usage_since(&s.total), None);
         assert_eq!(proc_stat("garbage"), None);
@@ -329,13 +452,26 @@ mod tests {
         assert!(wireless(&fx("net_wireless")).is_empty());
         let sample = "Inter-| sta-|   Quality        |   Discarded packets\n face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22\n wlan0: 0000   70.  -40.  -256        0      0      0      0      0        0\n";
         let w = wireless(sample);
-        assert_eq!(w, vec![Wireless { name: "wlan0".into(), link: 70, level: -40 }]);
+        assert_eq!(
+            w,
+            vec![Wireless {
+                name: "wlan0".into(),
+                link: 70,
+                level: -40
+            }]
+        );
     }
 
     #[test]
     fn resolv_and_os_release() {
-        assert_eq!(resolv_conf(&fx("resolv.conf")), vec!["192.168.1.1", "fde3:f9:30d6::1"]);
-        assert_eq!(os_release(&fx("os-release")).unwrap(), "Raspbian GNU/Linux 13 (trixie)");
+        assert_eq!(
+            resolv_conf(&fx("resolv.conf")),
+            vec!["192.168.1.1", "fde3:f9:30d6::1"]
+        );
+        assert_eq!(
+            os_release(&fx("os-release")).unwrap(),
+            "Raspbian GNU/Linux 13 (trixie)"
+        );
         assert_eq!(os_release("NAME=\"X\"\n").unwrap(), "X");
         assert_eq!(os_release(""), None);
     }
@@ -371,5 +507,43 @@ mod tests {
         assert_eq!(describe_throttled(0x0), "now:- past:-");
         assert_eq!(describe_throttled(0x5), "now:uv,thr past:-");
         assert_eq!(throttled("nope"), None);
+    }
+
+    #[test]
+    fn systemctl_show_blocks_in_order() {
+        let text = "Id=ssh.service\nLoadState=loaded\nActiveState=active\n\n\
+                    Id=ssh.socket\nLoadState=loaded\nActiveState=inactive\n\n\
+                    Id=nginx.service\nLoadState=not-found\nActiveState=inactive\n";
+        let u = systemctl_show(text);
+        assert_eq!(u.len(), 3);
+        assert_eq!(
+            u[0],
+            UnitState {
+                id: "ssh.service".into(),
+                loaded: true,
+                active: true
+            }
+        );
+        assert!(u[1].loaded && !u[1].active);
+        assert!(!u[2].loaded);
+    }
+
+    #[test]
+    fn nmcli_devices_split_on_unescaped_colons() {
+        let text = "eth0:ethernet:connected\nlo:loopback:connected (externally)\n\
+                    wlan0:wifi:disconnected\nodd\\:name:ethernet:unavailable\n";
+        let d = nmcli_devices(text);
+        assert_eq!(d.len(), 4);
+        assert_eq!(
+            d[0],
+            NmDevice {
+                name: "eth0".into(),
+                kind: "ethernet".into(),
+                state: "connected".into()
+            }
+        );
+        assert!(d[1].connected());
+        assert!(!d[2].connected());
+        assert_eq!(d[3].name, "odd:name");
     }
 }

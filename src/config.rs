@@ -14,17 +14,21 @@ pub enum Action {
     Down,
     Refresh,
     Toggle,
+    /// Does nothing but redraw. `lcdctl` sends it to break a sleeping app's
+    /// wait without side effects: `r` (refresh) is the select key on `sys`.
+    Wake,
     Quit,
 }
 
 impl Action {
-    const ALL: [(&'static str, Action); 7] = [
+    const ALL: [(&'static str, Action); 8] = [
         ("prev", Action::Prev),
         ("next", Action::Next),
         ("up", Action::Up),
         ("down", Action::Down),
         ("refresh", Action::Refresh),
         ("action", Action::Toggle),
+        ("wake", Action::Wake),
         ("quit", Action::Quit),
     ];
 
@@ -34,7 +38,11 @@ impl Action {
 
     /// The name this action goes by in the config, for the key log.
     pub fn name(self) -> &'static str {
-        Self::ALL.iter().find(|(_, a)| *a == self).map(|(n, _)| *n).unwrap_or("?")
+        Self::ALL
+            .iter()
+            .find(|(_, a)| *a == self)
+            .map(|(n, _)| *n)
+            .unwrap_or("?")
     }
 }
 
@@ -158,6 +166,8 @@ impl Default for Config {
                 k("k", Action::Up),
                 k("Down", Action::Down),
                 k("j", Action::Down),
+                // no-op, for scripts (lcdctl)
+                k("w", Action::Wake),
                 k("q", Action::Quit),
                 k("Ctrl-c", Action::Quit),
             ],
@@ -168,7 +178,9 @@ impl Default for Config {
 impl Config {
     /// Default path: `$HOME/.lcdtop.toml`.
     pub fn default_path() -> Option<String> {
-        std::env::var("HOME").ok().map(|h| format!("{h}/.lcdtop.toml"))
+        std::env::var("HOME")
+            .ok()
+            .map(|h| format!("{h}/.lcdtop.toml"))
     }
 
     /// Load a file; missing or unreadable file gives the defaults. Returns the
@@ -181,7 +193,10 @@ impl Config {
     }
 
     pub fn action_for(&self, ev: &KeyEvent) -> Option<Action> {
-        self.keys.iter().find(|(k, _)| k.matches(ev)).map(|(_, a)| *a)
+        self.keys
+            .iter()
+            .find(|(k, _)| k.matches(ev))
+            .map(|(_, a)| *a)
     }
 
     pub fn parse(text: &str) -> (Config, Vec<String>) {
@@ -239,7 +254,12 @@ impl Config {
                         }
                     }
                 }
-                _ => warnings.push(format!("line {}: unknown setting [{}] {}", n + 1, section, k)),
+                _ => warnings.push(format!(
+                    "line {}: unknown setting [{}] {}",
+                    n + 1,
+                    section,
+                    k
+                )),
             }
         }
         (cfg, warnings)
@@ -294,15 +314,39 @@ mod tests {
     #[test]
     fn default_bindings() {
         let c = Config::default();
-        assert_eq!(c.action_for(&ev(KeyCode::F(1), KeyModifiers::NONE)), Some(Action::Next));
-        assert_eq!(c.action_for(&ev(KeyCode::F(13), KeyModifiers::NONE)), Some(Action::Next));
-        assert_eq!(c.action_for(&ev(KeyCode::Left, KeyModifiers::NONE)), Some(Action::Prev));
-        assert_eq!(c.action_for(&ev(KeyCode::Right, KeyModifiers::NONE)), Some(Action::Next));
+        assert_eq!(
+            c.action_for(&ev(KeyCode::F(1), KeyModifiers::NONE)),
+            Some(Action::Next)
+        );
+        assert_eq!(
+            c.action_for(&ev(KeyCode::F(13), KeyModifiers::NONE)),
+            Some(Action::Next)
+        );
+        assert_eq!(
+            c.action_for(&ev(KeyCode::Left, KeyModifiers::NONE)),
+            Some(Action::Prev)
+        );
+        assert_eq!(
+            c.action_for(&ev(KeyCode::Right, KeyModifiers::NONE)),
+            Some(Action::Next)
+        );
         assert_eq!(c.action_for(&ev(KeyCode::F(2), KeyModifiers::NONE)), None);
-        assert_eq!(c.action_for(&ev(KeyCode::Enter, KeyModifiers::NONE)), Some(Action::Refresh));
-        assert_eq!(c.action_for(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL)), Some(Action::Quit));
-        assert_eq!(c.action_for(&ev(KeyCode::Char('c'), KeyModifiers::NONE)), None);
-        assert_eq!(c.action_for(&ev(KeyCode::Char('x'), KeyModifiers::NONE)), None);
+        assert_eq!(
+            c.action_for(&ev(KeyCode::Enter, KeyModifiers::NONE)),
+            Some(Action::Refresh)
+        );
+        assert_eq!(
+            c.action_for(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            Some(Action::Quit)
+        );
+        assert_eq!(
+            c.action_for(&ev(KeyCode::Char('c'), KeyModifiers::NONE)),
+            None
+        );
+        assert_eq!(
+            c.action_for(&ev(KeyCode::Char('x'), KeyModifiers::NONE)),
+            None
+        );
     }
 
     #[test]
@@ -332,21 +376,44 @@ console = ""
         assert_eq!(c.console_path, "");
         assert_eq!(c.keys.len(), 5);
         assert_eq!(c.action_for(&ev(KeyCode::F(13), KeyModifiers::NONE)), None);
-        assert_eq!(c.action_for(&ev(KeyCode::Char('q'), KeyModifiers::NONE)), Some(Action::Quit));
+        assert_eq!(
+            c.action_for(&ev(KeyCode::Char('q'), KeyModifiers::NONE)),
+            Some(Action::Quit)
+        );
     }
 
     #[test]
     fn parse_warnings() {
-        let (c, w) = Config::parse("[refresh]\nusage = -1\n[keys]\nfoo = [\"F1\"]\nnext = [\"Bogus\"]\nnonsense\n");
+        let (c, w) = Config::parse(
+            "[refresh]\nusage = -1\n[keys]\nfoo = [\"F1\"]\nnext = [\"Bogus\"]\nnonsense\n",
+        );
         assert_eq!(c.refresh_usage, Duration::from_secs(1));
         assert_eq!(w.len(), 4, "{w:?}");
     }
 
     #[test]
     fn key_names() {
-        assert_eq!(Key::parse("F20"), Some(Key { code: KeyCode::F(20), ctrl: false }));
-        assert_eq!(Key::parse("Ctrl-x"), Some(Key { code: KeyCode::Char('x'), ctrl: true }));
-        assert_eq!(Key::parse("Space"), Some(Key { code: KeyCode::Char(' '), ctrl: false }));
+        assert_eq!(
+            Key::parse("F20"),
+            Some(Key {
+                code: KeyCode::F(20),
+                ctrl: false
+            })
+        );
+        assert_eq!(
+            Key::parse("Ctrl-x"),
+            Some(Key {
+                code: KeyCode::Char('x'),
+                ctrl: true
+            })
+        );
+        assert_eq!(
+            Key::parse("Space"),
+            Some(Key {
+                code: KeyCode::Char(' '),
+                ctrl: false
+            })
+        );
         assert_eq!(Key::parse("xyz"), None);
         assert_eq!(Key::parse(""), None);
     }

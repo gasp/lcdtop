@@ -50,6 +50,45 @@ pub fn ascii(s: &str, width: usize) -> String {
 }
 
 /// Local date and time as `2026-11-06 18:30:12`, via libc so no extra crate is needed.
+/// Word-wrap `s` into lines of at most `width` columns (ASCII only). A word
+/// longer than a line is cut across lines rather than overflowing.
+pub fn wrap(s: &str, width: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    if width == 0 {
+        return out;
+    }
+    let mut line = String::new();
+    for word in ascii(s, usize::MAX).split_whitespace() {
+        let mut word = word.to_string();
+        loop {
+            let need = if line.is_empty() {
+                word.len()
+            } else {
+                line.len() + 1 + word.len()
+            };
+            if need <= width {
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(&word);
+                break;
+            }
+            if !line.is_empty() {
+                out.push(std::mem::take(&mut line));
+                continue;
+            }
+            // A lone word wider than the line: hard-cut it.
+            let rest = word.split_off(width);
+            out.push(word);
+            word = rest;
+        }
+    }
+    if !line.is_empty() {
+        out.push(line);
+    }
+    out
+}
+
 pub fn now_local() -> String {
     // SAFETY: plain libc calls with properly sized, zero-initialised buffers.
     unsafe {
@@ -73,6 +112,17 @@ pub fn now_local() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrap_breaks_on_words_and_cuts_long_ones() {
+        assert_eq!(
+            wrap("shuts the pi down now", 10),
+            vec!["shuts the", "pi down", "now"]
+        );
+        assert_eq!(wrap("abcdefghij", 4), vec!["abcd", "efgh", "ij"]);
+        assert_eq!(wrap("  ", 4), Vec::<String>::new());
+        assert!(wrap("x", 0).is_empty());
+    }
 
     #[test]
     fn bytes_is_short() {

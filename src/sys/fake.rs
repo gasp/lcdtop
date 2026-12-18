@@ -7,12 +7,18 @@ use std::net::Ipv4Addr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Fake clock ticks: 100 Hz, so two samples a few hundred ms apart differ.
 fn ticks() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64 / 10).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64 / 10)
+        .unwrap_or(0)
 }
 
 pub fn model() -> Option<String> {
@@ -50,21 +56,47 @@ pub fn cpu_stat() -> Option<CpuStat> {
     let cores: Vec<CpuTimes> = (0..4u64)
         .map(|i| {
             let busy_frac = ((t / 500 + i * 7) % 10) as f64 / 10.0;
-            CpuTimes { busy: (t as f64 * busy_frac) as u64, idle: (t as f64 * (1.0 - busy_frac)) as u64 }
+            CpuTimes {
+                busy: (t as f64 * busy_frac) as u64,
+                idle: (t as f64 * (1.0 - busy_frac)) as u64,
+            }
         })
         .collect();
-    let total = cores.iter().fold(CpuTimes::default(), |a, c| CpuTimes { busy: a.busy + c.busy, idle: a.idle + c.idle });
+    let total = cores.iter().fold(CpuTimes::default(), |a, c| CpuTimes {
+        busy: a.busy + c.busy,
+        idle: a.idle + c.idle,
+    });
     Some(CpuStat { total, cores })
 }
 
 pub fn meminfo() -> Option<MemInfo> {
     let total = 943_324 * 1024;
-    Some(MemInfo { total, available: total - (212 + now() % 50) * 1024 * 1024, swap_total: 943_100 * 1024, swap_free: 943_100 * 1024 })
+    Some(MemInfo {
+        total,
+        available: total - (212 + now() % 50) * 1024 * 1024,
+        swap_total: 943_100 * 1024,
+        swap_free: 943_100 * 1024,
+    })
 }
 
 pub fn processes() -> Vec<ProcStat> {
     let t = ticks();
-    let names = ["systemd", "screen", "bash", "lcdtop", "sshd-session", "dbus-daemon", "NetworkManager", "avahi-daemon", "cron", "rsyslogd", "systemd-journal", "polkitd", "wpa_supplicant", "kworker/u8:1"];
+    let names = [
+        "systemd",
+        "screen",
+        "bash",
+        "lcdtop",
+        "sshd-session",
+        "dbus-daemon",
+        "NetworkManager",
+        "avahi-daemon",
+        "cron",
+        "rsyslogd",
+        "systemd-journal",
+        "polkitd",
+        "wpa_supplicant",
+        "kworker/u8:1",
+    ];
     names
         .iter()
         .enumerate()
@@ -82,7 +114,11 @@ pub fn net_dev() -> Vec<NetDev> {
     super::ifaces()
         .into_iter()
         .filter(|i| i.ipv4.is_some())
-        .map(|i| NetDev { name: i.name, rx_bytes: t * 12_300 + 1_273_168, tx_bytes: t * 1_200 + 1_306_040 })
+        .map(|i| NetDev {
+            name: i.name,
+            rx_bytes: t * 12_300 + 1_273_168,
+            tx_bytes: t * 1_200 + 1_306_040,
+        })
         .collect()
 }
 
@@ -99,7 +135,11 @@ pub fn wireless() -> Vec<Wireless> {
     super::ifaces()
         .into_iter()
         .filter(|i| i.name.starts_with("en0") || i.name.starts_with("wl"))
-        .map(|i| Wireless { name: i.name, link: 70 - (now() % 20) as i32, level: -40 - (now() % 20) as i32 })
+        .map(|i| Wireless {
+            name: i.name,
+            link: 70 - (now() % 20) as i32,
+            level: -40 - (now() % 20) as i32,
+        })
         .collect()
 }
 
@@ -109,4 +149,49 @@ pub fn is_wireless(iface: &str) -> bool {
 
 pub fn ssid(_iface: &str) -> Option<String> {
     Some("FakeNet".into())
+}
+
+/// ssh and nginx exist and run; nothing else is installed.
+pub fn unit_states(units: &[String]) -> Vec<super::UnitState> {
+    units
+        .iter()
+        .map(|u| {
+            let there = matches!(u.as_str(), "ssh.service" | "nginx.service");
+            super::UnitState {
+                id: u.clone(),
+                loaded: there,
+                active: there,
+            }
+        })
+        .collect()
+}
+
+/// Everything is available, so the sys screen can be previewed.
+pub fn can_run(_cmd: &str) -> bool {
+    true
+}
+
+pub fn backlight_access(_path: &str) -> Result<(), &'static str> {
+    Ok(())
+}
+
+/// The Pi's name, not the development machine's, so previews look like the panel.
+pub fn hostname() -> Option<String> {
+    Some("pibox".into())
+}
+
+pub fn lan_name() -> Option<String> {
+    Some("pibox.local".into())
+}
+
+pub fn nm_devices() -> Option<Vec<super::NmDevice>> {
+    let dev = |name: &str, kind: &str, state: &str| super::NmDevice {
+        name: name.into(),
+        kind: kind.into(),
+        state: state.into(),
+    };
+    Some(vec![
+        dev("eth0", "ethernet", "connected"),
+        dev("lo", "loopback", "connected (externally)"),
+    ])
 }

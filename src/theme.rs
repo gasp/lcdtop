@@ -27,12 +27,27 @@ pub const TROUGH: Style = Style::new().bg(Color::Black);
 
 /// Section header band, and the title and right-hand value on it.
 pub const SECTION: Style = Style::new().fg(Color::Gray).bg(Color::Blue);
-pub const SECTION_TITLE: Style = Style::new().fg(Color::Gray).bg(Color::Blue).add_modifier(BOLD);
+pub const SECTION_TITLE: Style = Style::new()
+    .fg(Color::Gray)
+    .bg(Color::Blue)
+    .add_modifier(BOLD);
 
 /// Bottom menu: the current screen, the others, and the hint on the right.
-pub const MENU_ON: Style = Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(BOLD);
+pub const MENU_ON: Style = Style::new()
+    .fg(Color::Black)
+    .bg(Color::Cyan)
+    .add_modifier(BOLD);
 pub const MENU_OFF: Style = Style::new().fg(Color::Gray);
 pub const MENU_HINT: Style = Style::new().fg(Color::DarkGray);
+
+/// A confirmation that cannot be taken back (power off, network restart).
+pub const DANGER: Style = Style::new()
+    .fg(Color::Gray)
+    .bg(Color::Red)
+    .add_modifier(BOLD);
+/// The highlighted entry of a list or of a no / yes choice. Not bold: on the
+/// console bold black is dark grey, which hardly reads on cyan.
+pub const SELECTED: Style = Style::new().fg(Color::Black).bg(Color::Cyan);
 
 pub const OK: Style = Style::new().fg(Color::Green);
 pub const WARN: Style = Style::new().fg(Color::Yellow).add_modifier(BOLD);

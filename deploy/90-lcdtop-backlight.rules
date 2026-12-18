@@ -1,0 +1,7 @@
+# lcdtop: let the video group (pi is in it) switch the LCD hat's backlight, so
+# the sys screen's "screen off" needs no root. It writes 4 to bl_power, the
+# same state the idle console blanker leaves, and writes 0 on the next key.
+#
+# Installed to /etc/udev/rules.d/ by `sudo install.sh --system`
+# (`make install-system`), which also applies it to the running device.
+SUBSYSTEM=="backlight", KERNEL=="backlight_gpio", RUN+="/usr/bin/chgrp video /sys%p/bl_power", RUN+="/usr/bin/chmod g+w /sys%p/bl_power"

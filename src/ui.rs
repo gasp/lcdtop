@@ -4,7 +4,7 @@
 
 use crate::fmt;
 use crate::theme;
-use ratatui::style::Style;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 /// Truncate `spans` to `width` cells, then pad the rest with `fill`.
@@ -39,13 +39,21 @@ pub fn blank(width: usize) -> Line<'static> {
 
 /// One styled string, padded to the full width.
 pub fn text(s: &str, style: Style, width: usize) -> Line<'static> {
-    fit(vec![Span::styled(fmt::ascii(s, width), style)], width, Style::default())
+    fit(
+        vec![Span::styled(fmt::ascii(s, width), style)],
+        width,
+        Style::default(),
+    )
 }
 
 /// A full-width band: title on the left, an optional value on the right.
 pub fn section(title: &str, right: &str, width: usize) -> Line<'static> {
     let left = format!(" {}", fmt::ascii(title, width));
-    let right = if right.is_empty() { String::new() } else { format!("{} ", fmt::ascii(right, width)) };
+    let right = if right.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", fmt::ascii(right, width))
+    };
     let gap = width.saturating_sub(left.chars().count() + right.chars().count());
     fit(
         vec![
@@ -62,7 +70,10 @@ pub fn section(title: &str, right: &str, width: usize) -> Line<'static> {
 pub fn kv(label: &str, label_w: usize, value: &str, style: Style, width: usize) -> Line<'static> {
     fit(
         vec![
-            Span::styled(format!("{:<w$}", fmt::ascii(label, label_w), w = label_w), theme::LABEL),
+            Span::styled(
+                format!("{:<w$}", fmt::ascii(label, label_w), w = label_w),
+                theme::LABEL,
+            ),
             Span::styled(fmt::ascii(value, width), style),
         ],
         width,
@@ -154,7 +165,9 @@ pub fn graph(values: &[f64], width: usize, height: usize) -> Vec<Line<'static>> 
             } else {
                 let v = tail[c - pad].clamp(0.0, 1.0);
                 // A non-zero sample always lights the bottom row.
-                let cells = (v * height as f64).ceil().max(if v > 0.0 { 1.0 } else { 0.0 });
+                let cells = (v * height as f64)
+                    .ceil()
+                    .max(if v > 0.0 { 1.0 } else { 0.0 });
                 if cells >= threshold {
                     theme::ramp_bg(v)
                 } else {
@@ -194,6 +207,59 @@ pub fn to_text(line: &Line<'static>) -> String {
     line.iter().map(|s| s.content.as_ref()).collect()
 }
 
+/// A Linux console colour as CSS: the VGA palette the framebuffer console
+/// uses. BOLD brightens a foreground (bold black is dark grey, bold yellow is
+/// yellow and plain yellow is brown), exactly as on the panel; backgrounds
+/// have no bright half.
+fn css(c: Color, bright: bool) -> &'static str {
+    match (c, bright) {
+        (Color::Black, false) => "#000000",
+        (Color::Red, false) => "#aa0000",
+        (Color::Green, false) => "#00aa00",
+        (Color::Yellow, false) => "#aa5500",
+        (Color::Blue, false) => "#0000aa",
+        (Color::Magenta, false) => "#aa00aa",
+        (Color::Cyan, false) => "#00aaaa",
+        (Color::Gray, false) | (Color::Reset, false) => "#aaaaaa",
+        (Color::Black, true) | (Color::DarkGray, _) => "#555555",
+        (Color::Red, true) | (Color::LightRed, _) => "#ff5555",
+        (Color::Green, true) | (Color::LightGreen, _) => "#55ff55",
+        (Color::Yellow, true) | (Color::LightYellow, _) => "#ffff55",
+        (Color::Blue, true) | (Color::LightBlue, _) => "#5555ff",
+        (Color::Magenta, true) | (Color::LightMagenta, _) => "#ff55ff",
+        (Color::Cyan, true) | (Color::LightCyan, _) => "#55ffff",
+        _ => "#ffffff",
+    }
+}
+
+/// The frame as one `<pre class="lcd">`, each run of cells a styled span.
+pub fn to_html(lines: &[Line<'static>]) -> String {
+    let mut out = String::from("<pre class=\"lcd\">");
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        for span in line.iter() {
+            let bold = span.style.add_modifier.contains(Modifier::BOLD);
+            let fg = css(span.style.fg.unwrap_or(Color::Reset), bold);
+            let bg = match span.style.bg {
+                Some(c) => css(c, false),
+                None => "#000000",
+            };
+            let text = span
+                .content
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            out.push_str(&format!(
+                "<span style=\"color:{fg};background:{bg}\">{text}</span>"
+            ));
+        }
+    }
+    out.push_str("</pre>");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,10 +272,20 @@ mod tests {
     fn builders_are_exactly_width_wide() {
         for width in [0usize, 1, 7, 32, 80] {
             assert_eq!(w(&section("cpu", "100%", width)), width);
-            assert_eq!(w(&meter("mem ", Some(0.5), " 50%", theme::VALUE, width)), width);
+            assert_eq!(
+                w(&meter("mem ", Some(0.5), " 50%", theme::VALUE, width)),
+                width
+            );
             assert_eq!(w(&meter("mem ", None, " n/a", theme::VALUE, width)), width);
             assert_eq!(w(&kv("host", 7, "pibox", theme::VALUE, width)), width);
-            assert_eq!(w(&text("a very long line indeed, truncated", theme::VALUE, width)), width);
+            assert_eq!(
+                w(&text(
+                    "a very long line indeed, truncated",
+                    theme::VALUE,
+                    width
+                )),
+                width
+            );
             for row in graph(&[0.1, 0.9, 0.5], width, 3) {
                 assert_eq!(w(&row), width);
             }
@@ -227,7 +303,10 @@ mod tests {
             .map(|s| s.content.chars().count())
             .sum();
         assert_eq!(filled, 5);
-        assert_eq!(to_text(&meter("cpu ", None, " n/a", theme::VALUE, 30)).trim_end(), "cpu [                    ] n/a");
+        assert_eq!(
+            to_text(&meter("cpu ", None, " n/a", theme::VALUE, 30)).trim_end(),
+            "cpu [                    ] n/a"
+        );
     }
 
     #[test]
@@ -246,5 +325,15 @@ mod tests {
         assert_eq!(spans[0].style, theme::TROUGH);
         assert_eq!(spans[1].content.as_ref(), " ");
         assert_eq!(spans[1].style, theme::ramp_bg(1.0));
+    }
+
+    #[test]
+    fn html_escapes_and_follows_the_console_palette() {
+        let line = fit(vec![Span::styled("<a&b>", theme::WARN)], 6, theme::TROUGH);
+        let html = to_html(&[line]);
+        assert!(html.starts_with("<pre class=\"lcd\">") && html.ends_with("</pre>"));
+        assert!(html.contains("&lt;a&amp;b&gt;"));
+        // WARN is bold yellow: bright yellow, not the console's brown.
+        assert!(html.contains("color:#ffff55;background:#000000"));
     }
 }
