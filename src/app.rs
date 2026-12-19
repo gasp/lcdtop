@@ -233,7 +233,10 @@ mod tests {
         app.refresh(now);
         let lines = app.render_text(32, 21);
         assert_eq!(lines.len(), 21);
-        assert!(lines[0].starts_with("pibox.local "), "{:?}", lines[0]);
+        // The machine's own name: "pibox.local" from the fake data on a Mac,
+        // the runner's hostname in CI.
+        let host = format!("{} ", fmt::ascii(&app.host, 32 - 9));
+        assert!(lines[0].starts_with(&host), "{:?}", lines[0]);
         assert!(
             lines
                 .iter()
