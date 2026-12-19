@@ -44,4 +44,15 @@ pub trait Screen {
     fn fast(&self) -> bool {
         false
     }
+    /// Collect work done in the background (a probe, a command); true when
+    /// the screen changed and wants a redraw. Called on every turn of the
+    /// main loop, so it must not block.
+    fn poll(&mut self) -> bool {
+        false
+    }
+    /// Background work is in flight: the main loop then checks `poll` often
+    /// instead of waiting for the next refresh.
+    fn waiting(&self) -> bool {
+        false
+    }
 }

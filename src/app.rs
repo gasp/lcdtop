@@ -60,6 +60,16 @@ impl App {
         self.last_refresh = Some(now);
     }
 
+    /// Collect the current screen's background work; true = redraw.
+    pub fn poll(&mut self) -> bool {
+        self.screens[self.current].poll()
+    }
+
+    /// The current screen has background work in flight.
+    pub fn waiting(&self) -> bool {
+        self.screens[self.current].waiting()
+    }
+
     /// Time left until the next scheduled refresh.
     pub fn until_due(&self, now: Instant) -> Duration {
         match self.last_refresh {

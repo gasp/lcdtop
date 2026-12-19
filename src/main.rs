@@ -25,6 +25,9 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const BLANKED: u8 = 4;
+/// How often the main loop looks for a screen's background work while some
+/// is in flight: fast enough to look instant, slow enough to cost nothing.
+const BACKGROUND_POLL: Duration = Duration::from_millis(30);
 /// Steps the startup bar takes; also how often a key can interrupt it.
 const SPLASH_FRAMES: u32 = 12;
 const USAGE: &str = "\
@@ -161,6 +164,13 @@ fn once(args: Args, cfg: Config) -> ExitCode {
     app.refresh(Instant::now());
     std::thread::sleep(Duration::from_millis(300));
     app.refresh(Instant::now());
+    // A dump shows the data, not the blank first frame: wait for the
+    // background work (bounded), before the keys too, which act on it.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.waiting() && Instant::now() < deadline {
+        app.poll();
+        std::thread::sleep(BACKGROUND_POLL);
+    }
     for c in args.keys.chars() {
         let key = crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::Char(c),
@@ -396,8 +406,17 @@ fn run(args: Args, cfg: Config) -> io::Result<()> {
             draw(&mut app, &mut terminal)?;
             now = Instant::now();
         }
-        // Wake at least once a second to notice the blanker promptly.
-        let timeout = app.until_due(now).min(Duration::from_secs(1));
+        // A screen's background work (the sys probe, a command it ran) shows
+        // up as soon as it lands, not at the next refresh.
+        if app.poll() {
+            draw(&mut app, &mut terminal)?;
+        }
+        // Wake at least once a second to notice the blanker promptly, and
+        // often while background work is in flight.
+        let mut timeout = app.until_due(now).min(Duration::from_secs(1));
+        if app.waiting() {
+            timeout = timeout.min(BACKGROUND_POLL);
+        }
         if !event::poll(timeout)? {
             continue;
         }

@@ -18,6 +18,7 @@ use crate::{fmt, sys, theme, ui};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 /// A dialog left alone this long closes as "no".
@@ -88,6 +89,72 @@ struct Job {
     child: Child,
 }
 
+/// What a probe found: one `nmcli` for the network devices, one
+/// `systemctl show` for the services, and what each action is missing.
+struct Probe {
+    net: Vec<sys::NmDevice>,
+    ssh: Service,
+    http: Service,
+    blocked: [Option<&'static str>; ITEMS.len()],
+}
+
+impl Probe {
+    /// Runs the commands: call it off the UI thread.
+    fn run(bl_power_path: &str) -> Probe {
+        let nmcli = sys::can_run("nmcli");
+        let systemd = sys::can_run("systemctl");
+        let net: Vec<sys::NmDevice> = if nmcli {
+            sys::nm_devices()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|d| NET_KINDS.contains(&d.kind.as_str()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut ids = vec![format!("{SSH_UNIT}.service"), format!("{SSH_UNIT}.socket")];
+        ids.extend(HTTP_UNITS.iter().map(|u| format!("{u}.service")));
+        let st = if systemd { sys::unit_states(&ids) } else { Vec::new() };
+        let at = |i: usize| st.get(i).cloned().unwrap_or_default();
+        let (svc, sock) = (at(0), at(1));
+        let ssh = Service {
+            unit: svc.loaded.then(|| SSH_UNIT.to_string()),
+            socket: sock.loaded,
+            active: svc.active || sock.active,
+        };
+        let http = HTTP_UNITS
+            .iter()
+            .enumerate()
+            .map(|(i, u)| (u, at(2 + i)))
+            .find(|(_, s)| s.loaded)
+            .map(|(u, s)| Service {
+                unit: Some(u.to_string()),
+                socket: false,
+                active: s.active,
+            })
+            .unwrap_or_default();
+        let svc = |s: &Service| match (systemd, &s.unit) {
+            (false, _) => Some("no systemd"),
+            (true, None) => Some("none"),
+            (true, Some(_)) => None,
+        };
+        let blocked = [
+            sys::backlight_access(bl_power_path).err(),
+            if !nmcli {
+                Some("no nmcli")
+            } else if net.is_empty() {
+                Some("none")
+            } else {
+                None
+            },
+            svc(&ssh),
+            svc(&http),
+            if systemd { None } else { Some("no systemd") },
+        ];
+        Probe { net, ssh, http, blocked }
+    }
+}
+
 pub struct System {
     bl_power_path: String,
     // What the box is. Static ones are read once.
@@ -101,6 +168,13 @@ pub struct System {
     net: Vec<sys::NmDevice>,
     ssh: Service,
     http: Service,
+    /// The states above come from a probe since the screen was entered.
+    /// Until then the rows show no state and the press does nothing, so a
+    /// dialog never asks a question built on an old answer.
+    probed: bool,
+    /// The probe running in the background: nmcli and systemctl take half a
+    /// second on a Pi 2, which the panel must not wait for.
+    probing: Option<Receiver<Probe>>,
     cursor: usize,
     confirm: Option<Confirm>,
     job: Option<Job>,
@@ -123,6 +197,8 @@ impl System {
             net: Vec::new(),
             ssh: Service::default(),
             http: Service::default(),
+            probed: false,
+            probing: None,
             cursor: 0,
             confirm: None,
             job: None,
@@ -160,63 +236,48 @@ impl System {
         }
     }
 
-    /// Which services exist and run (one `systemctl show`), and the network
-    /// devices (one `nmcli`).
+    /// Start a probe in the background unless one is already running.
     fn probe(&mut self) {
-        self.net = if sys::can_run("nmcli") {
-            sys::nm_devices()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|d| NET_KINDS.contains(&d.kind.as_str()))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let mut ids = vec![format!("{SSH_UNIT}.service"), format!("{SSH_UNIT}.socket")];
-        ids.extend(HTTP_UNITS.iter().map(|u| format!("{u}.service")));
-        let st = sys::unit_states(&ids);
-        let at = |i: usize| st.get(i).cloned().unwrap_or_default();
-        let (svc, sock) = (at(0), at(1));
-        self.ssh = Service {
-            unit: svc.loaded.then(|| SSH_UNIT.to_string()),
-            socket: sock.loaded,
-            active: svc.active || sock.active,
-        };
-        self.http = HTTP_UNITS
-            .iter()
-            .enumerate()
-            .map(|(i, u)| (u, at(2 + i)))
-            .find(|(_, s)| s.loaded)
-            .map(|(u, s)| Service {
-                unit: Some(u.to_string()),
-                socket: false,
-                active: s.active,
-            })
-            .unwrap_or_default();
-        self.check();
+        if self.probing.is_none() {
+            self.reprobe();
+        }
     }
 
-    /// What is missing for each action.
-    fn check(&mut self) {
-        let systemd = sys::can_run("systemctl");
-        let svc = |s: &Service| match (systemd, &s.unit) {
-            (false, _) => Some("no systemd"),
-            (true, None) => Some("none"),
-            (true, Some(_)) => None,
-        };
-        self.blocked = [
-            sys::backlight_access(&self.bl_power_path).err(),
-            if !sys::can_run("nmcli") {
-                Some("no nmcli")
-            } else if self.net.is_empty() {
-                Some("none")
-            } else {
-                None
-            },
-            svc(&self.ssh),
-            svc(&self.http),
-            if systemd { None } else { Some("no systemd") },
-        ];
+    /// Start a fresh probe, dropping the answer of any older one: it may
+    /// predate a switch that has just been made.
+    fn reprobe(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        let path = self.bl_power_path.clone();
+        std::thread::spawn(move || {
+            // The receiver is gone when a newer probe replaced this one.
+            let _ = tx.send(Probe::run(&path));
+        });
+        self.probing = Some(rx);
+    }
+
+    /// Take the probe's answer if it is in; true when the screen changed.
+    fn collect_probe(&mut self) -> bool {
+        let Some(rx) = &self.probing else { return false };
+        match rx.try_recv() {
+            Ok(p) => {
+                self.apply(p);
+                self.probing = None;
+                true
+            }
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => {
+                self.probing = None;
+                false
+            }
+        }
+    }
+
+    fn apply(&mut self, p: Probe) {
+        self.net = p.net;
+        self.ssh = p.ssh;
+        self.http = p.http;
+        self.blocked = p.blocked;
+        self.probed = true;
     }
 
     fn set_status(&mut self, msg: impl Into<String>, style: Style) {
@@ -300,6 +361,10 @@ impl System {
     /// The joystick press on an entry: open its dialog, or say why not.
     fn select(&mut self, now: Instant) {
         let item = ITEMS[self.cursor];
+        if !self.probed {
+            // The states are not in yet; they will be in a moment.
+            return;
+        }
         if let Some(job) = &self.job {
             let busy = format!("busy: {}", self.action_name(job.item));
             self.set_status(busy, theme::WARN);
@@ -429,11 +494,12 @@ impl System {
         }
     }
 
-    /// Collect a finished job and turn its exit into a status line.
-    fn reap(&mut self) {
-        let Some(job) = self.job.as_mut() else { return };
+    /// Collect a finished job and turn its exit into a status line; true
+    /// when there was one.
+    fn reap(&mut self) -> bool {
+        let Some(job) = self.job.as_mut() else { return false };
         if let Ok(None) = job.child.try_wait() {
-            return;
+            return false;
         }
         let job = self.job.take().expect("checked above");
         let (item, start) = (job.item, job.start);
@@ -461,8 +527,9 @@ impl System {
             ),
         }
         if matches!(item, Item::Service(_) | Item::Network) {
-            self.probe();
+            self.reprobe();
         }
+        true
     }
 
     /// The block that used to open the Info screen.
@@ -516,6 +583,8 @@ impl System {
         for (i, item) in ITEMS.iter().enumerate() {
             let selected = i == self.cursor;
             let (right, right_style) = match (self.blocked[i], item) {
+                // Not probed yet: no state rather than a guess.
+                _ if !self.probed => (String::new(), theme::VALUE),
                 (Some(why), _) => (why.to_string(), theme::MUTED),
                 // The screen and the Pi are always on here: shown at all,
                 // running at all.
@@ -531,7 +600,7 @@ impl System {
             let gap = w.saturating_sub(left.len() + right.len());
             let (style, right_style) = if selected {
                 (theme::SELECTED, theme::SELECTED)
-            } else if self.blocked[i].is_none() {
+            } else if self.blocked[i].is_none() || !self.probed {
                 (theme::VALUE, right_style)
             } else {
                 (theme::MUTED, theme::MUTED)
@@ -660,8 +729,11 @@ impl Screen for System {
         self.confirm.as_ref().map(|_| "cancel")
     }
 
+    /// Draws at once with the rows' states left blank; they fill in when
+    /// the background probe answers.
     fn enter(&mut self) {
-        self.probe();
+        self.probed = false;
+        self.reprobe();
     }
 
     fn refresh(&mut self, now: Instant) {
@@ -674,7 +746,6 @@ impl Screen for System {
             self.kernel = sys::kernel();
         }
         self.uptime = sys::uptime_secs();
-        self.reap();
         match &self.confirm {
             Some(c) if now.duration_since(c.since) >= CONFIRM_TIMEOUT => {
                 self.confirm = None;
@@ -732,8 +803,19 @@ impl Screen for System {
         l
     }
 
+    fn poll(&mut self) -> bool {
+        // Both, not either: each one may have news.
+        let reaped = self.reap();
+        self.collect_probe() | reaped
+    }
+
+    fn waiting(&self) -> bool {
+        self.probing.is_some() || self.job.is_some()
+    }
+
+    /// The dialog's countdown ticks every second.
     fn fast(&self) -> bool {
-        self.confirm.is_some() || self.job.is_some()
+        self.confirm.is_some()
     }
 }
 
@@ -764,6 +846,7 @@ mod tests {
             state: "connected".into(),
         }];
         s.blocked = [None; ITEMS.len()];
+        s.probed = true;
         s
     }
 
@@ -854,6 +937,36 @@ mod tests {
                 "{row}: {t:#?}"
             );
         }
+    }
+
+    /// Entering draws at once: the rows are there with no state, a press
+    /// does nothing, and the states fill in when the probe answers.
+    #[test]
+    fn enter_draws_before_the_probe_answers() {
+        let mut s = sys_all_available();
+        s.enter();
+        let t = text(&mut s);
+        for row in [" screen", " network", " ssh", " http", " power"] {
+            let line = t.iter().find(|l| l.starts_with(row)).expect(row);
+            assert_eq!(line.trim_end(), row, "no state yet: {t:#?}");
+        }
+        assert!(t.iter().all(|l| !l.to_ascii_lowercase().contains("loading")));
+        to(&mut s, Item::PowerOff);
+        assert!(s.capture(Action::Refresh, Instant::now()));
+        assert!(s.confirm.is_none(), "no dialog on a state not probed yet");
+
+        assert!(s.waiting());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !s.poll() {
+            assert!(Instant::now() < deadline, "probe never answered");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(s.probed && !s.waiting());
+        // Fake data on a Mac, the runner's own state in CI: either way the
+        // power row now says something (on, or why not).
+        let t = text(&mut s);
+        let power = t.iter().find(|l| l.starts_with(" power")).unwrap();
+        assert_ne!(power.trim_end(), " power", "{t:#?}");
     }
 
     #[test]
