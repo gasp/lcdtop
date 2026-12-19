@@ -374,6 +374,9 @@ impl System {
                 let s = self.service(svc);
                 let unit = s.unit.clone().unwrap_or_default();
                 cmd = Command::new("systemctl");
+                // Fail at once instead of spawning a password agent that has
+                // no terminal to ask on.
+                cmd.arg("--no-ask-password");
                 if start {
                     cmd.arg("start").arg(format!("{unit}.service"));
                 } else {
@@ -386,7 +389,7 @@ impl System {
             }
             Item::PowerOff => {
                 cmd = Command::new("systemctl");
-                cmd.arg("poweroff");
+                cmd.args(["--no-ask-password", "poweroff"]);
             }
             Item::ScreenOff => return None,
         }
@@ -449,12 +452,7 @@ impl System {
             },
             Ok(out) => {
                 let err = String::from_utf8_lossy(&out.stderr);
-                let last = err
-                    .lines()
-                    .rev()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("");
-                let msg = explain_failure(&self.action_name(item), last, out.status.code());
+                let msg = explain_failure(&self.action_name(item), &err, out.status.code());
                 self.set_status(msg, theme::BAD);
             }
             Err(e) => self.set_status(
@@ -628,15 +626,23 @@ impl System {
 
 /// A one-line reason for a failed command, pointing at the fix when it is
 /// the missing polkit rule.
-fn explain_failure(label: &str, stderr_last: &str, code: Option<i32>) -> String {
-    let low = stderr_last.to_ascii_lowercase();
+/// A status line from a failed command's stderr. systemctl puts the reason
+/// first and ends with "See system logs and 'systemctl status ...'", so the
+/// whole text is searched and the first line that is not that hint is shown.
+fn explain_failure(label: &str, stderr: &str, code: Option<i32>) -> String {
+    let low = stderr.to_ascii_lowercase();
     if low.contains("authentication")
         || low.contains("not authorized")
         || low.contains("access denied")
     {
         return format!("{label}: not allowed, run make install-system");
     }
-    match (stderr_last.trim(), code) {
+    let reason = stderr
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("See system logs"))
+        .unwrap_or("");
+    match (reason, code) {
         ("", Some(c)) => format!("{label} failed (exit {c})"),
         ("", None) => format!("{label} failed"),
         (msg, _) => format!("{label} failed: {msg}"),
@@ -950,7 +956,8 @@ mod tests {
                 match prog.as_str() {
                     "systemctl" => {
                         assert!(
-                            ["start", "stop", "poweroff"].contains(&args[0].as_str()),
+                            args[0] == "--no-ask-password"
+                                && ["start", "stop", "poweroff"].contains(&args[1].as_str()),
                             "{args:?}"
                         )
                     }
@@ -994,6 +1001,16 @@ mod tests {
             Some(1),
         );
         assert_eq!(m, "power off: not allowed, run make install-system");
+        // What systemctl printed on the Pi without the polkit rule.
+        let stderr = "Failed to stop nginx.service: Interactive authentication required.\n\
+                      See system logs and 'systemctl status nginx.service' for details.\n";
+        assert_eq!(explain_failure("http", stderr, Some(1)), "http: not allowed, run make install-system");
+        let stderr = "Failed to stop nginx.service: Unit nginx.service not loaded.\n\
+                      See system logs and 'systemctl status nginx.service' for details.\n";
+        assert_eq!(
+            explain_failure("http", stderr, Some(5)),
+            "http failed: Failed to stop nginx.service: Unit nginx.service not loaded."
+        );
         assert_eq!(
             explain_failure("network", "", Some(4)),
             "network failed (exit 4)"
